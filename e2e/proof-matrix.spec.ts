@@ -709,12 +709,12 @@ test.describe('5. Roving tabindex', () => {
 
   test.describe('Panels menu', () => {
     test('keyboard navigation wraps and Home and End reach the boundaries', async ({ page }) => {
+      await promptReady(page)
       const opener = page.getByRole('button', { name: 'Panels', exact: true })
       await opener.focus()
       await page.keyboard.press('Enter')
       const rows = page.getByRole('menu').getByRole('menuitem')
       await expect(rows.nth(2)).toBeVisible()
-      await page.keyboard.press('Home')
       await expect(rows.first()).toBeFocused()
       await page.keyboard.press('ArrowUp')
       await expect(rows.last()).toBeFocused()
@@ -722,6 +722,8 @@ test.describe('5. Roving tabindex', () => {
       await expect(rows.first()).toBeFocused()
       await page.keyboard.press('End')
       await expect(rows.last()).toBeFocused()
+      await page.keyboard.press('Home')
+      await expect(rows.first()).toBeFocused()
       await page.keyboard.press('Escape')
       await expect(rows).toHaveCount(0)
       await expect(opener).toBeFocused()

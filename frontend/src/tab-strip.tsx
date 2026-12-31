@@ -535,7 +535,10 @@ abstract class TabStripBase implements TabStrip {
       // menus that can be reached in the same frame, and one signal holding
       // any of them would make "which menu is open" a question with three
       // answers.
-      const [panelAnchor, setPanelAnchor] = createSignal<HTMLElement>()
+      const [panelMenu, setPanelMenu] = createSignal<{
+        anchor: HTMLElement
+        items: ContextMenuItem[]
+      }>()
       const [stripMenu, setStripMenu] = createSignal<{ x: number; y: number } | null>(null)
       // WHICH ROW IS BEING DRAGGED, so every other row can say whether it
       // would take it. The dragged id cannot be read from the DataTransfer
@@ -1426,24 +1429,33 @@ abstract class TabStripBase implements TabStrip {
                     <IconButton
                       ariaLabel={t('shell.panels', 'Panels')}
                       aria-haspopup="menu"
-                      aria-expanded={Boolean(panelAnchor())}
+                      aria-expanded={Boolean(panelMenu())}
                       onClick={(event: MouseEvent) => {
                         if (event.currentTarget instanceof HTMLElement)
-                          setPanelAnchor(panelAnchor() ? undefined : event.currentTarget)
+                          setPanelMenu(
+                            panelMenu()
+                              ? undefined
+                              : {
+                                  anchor: event.currentTarget,
+                                  // Snapshot labels for this opening so asynchronous status
+                                  // updates do not replace the menu row holding focus.
+                                  items: ctrl().panelItems?.() ?? [],
+                                },
+                          )
                       }}
                     >
                       <ChevronDownIcon />
                     </IconButton>
-                    <Show when={panelAnchor()}>
+                    <Show when={panelMenu()}>
                       {(opener) => (
                         <ContextMenu
                           open
-                          anchor={opener()}
+                          anchor={opener().anchor}
                           align="end"
-                          x={opener().getBoundingClientRect().right}
-                          y={opener().getBoundingClientRect().bottom}
-                          items={ctrl().panelItems?.() ?? []}
-                          onClose={() => setPanelAnchor(undefined)}
+                          x={opener().anchor.getBoundingClientRect().right}
+                          y={opener().anchor.getBoundingClientRect().bottom}
+                          items={opener().items}
+                          onClose={() => setPanelMenu(undefined)}
                         />
                       )}
                     </Show>

@@ -81,15 +81,7 @@ html {
      There is deliberately no --sidebar-width here: the sidebar's width is
      UI state in the uistate document (ADR-0048), applied inline as
      --sidebar-width by frontend/src/sidebar-width.ts. A second declaration
-     of the same number would be the dead twin this token used to be.
-
-     56px/44px (mockup decision 2026-09-15 §3, §1.10): the mockups' rail and
-     tab strip read larger than the values these carried before that pass —
-     48px/38px undersold both against the normalized mockup measurements. The
-     consumers (`.activity-bar`, `.tabbar`) are D's files; this is the one
-     shared number both read, so a worker changing either cannot also
-     silently pick its own. */
-  --activity-bar-width: 56px;
+     of the same number would be the dead twin this token used to be. */
   --tab-height: 44px;
   /* 184px minimum for a horizontal tab (spec §3, §1.10); the existing 220px
      cap is unchanged and lives with the tab strip's own CSS, not here. */

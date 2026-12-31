@@ -1007,12 +1007,11 @@ export function mountSidebar(
           const visible = new Set(rail.visibleIds())
           return views.map((v) => v.id).filter((id) => visible.has(id))
         })
-        const railDrawsNothing = createMemo(() => topZoneIds().length === 0)
         const activeDesc = createMemo(
           () => views.find((v) => v.id === state.sidebar.activeViewId) ?? null,
         )
         const effectivelyCollapsed = createMemo(
-          () => !inspection() && (railDrawsNothing() || state.sidebar.collapsed || !activeDesc()),
+          () => !inspection() && (state.sidebar.collapsed || !activeDesc()),
         )
         const togglePanel = (): void => {
           if (!state.sidebar.collapsed) {
@@ -1106,20 +1105,14 @@ export function mountSidebar(
    *  view that is not registered would orphan the panel. */
   const revealView = (viewId: string): void => {
     if (!views.some((v) => v.id === viewId)) return
-    if (closeInspection()) {
-      storeActions.setPanel(viewId, false)
-      return
-    }
+    const closedInspection = closeInspection()
     const { collapsed, activeViewId } = state.sidebar
-    if (activeViewId === viewId && !collapsed) {
+    if (!closedInspection && activeViewId === viewId && !collapsed) {
       const btn = bar?.querySelector<HTMLElement>(`button[data-view="${viewId}"]`)
       btn?.focus()
       return
     }
-    // setActiveView switches the active view but never expands a collapsed
-    // panel by itself — the icon-click path compensates the same way.
-    storeActions.setActiveView(viewId)
-    if (collapsed) storeActions.toggleSidebar()
+    storeActions.setPanel(viewId, false)
   }
 
   /** Show the panel a tab remembers (nocx-ouru5.1.18), or null for a tab

@@ -213,8 +213,8 @@
 #sidebar[data-inspector-overlay] {
   position: absolute;
   inset-block: 0;
-  inset-inline-end: var(--activity-bar-width);
-  max-inline-size: calc(100% - var(--activity-bar-width));
+  inset-inline-end: 0;
+  max-inline-size: 100%;
   z-index: 2;
 }
 

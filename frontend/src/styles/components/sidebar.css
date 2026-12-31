@@ -6,11 +6,7 @@
 #activitybar {
   --wails-draggable: no-drag;
   flex: 0 0 auto;
-  /* The token, not the literal. It has existed in tokens.css since the shell
-     did and had no users at all, while this rule kept its own copy of the
-     number — the dead twin its own comment warns about. It has a second
-     consumer now: the notification area, which is fixed to the viewport
-     corner the rail occupies and has to step around it (nocx-u5zoc). */
+  --activity-bar-width: 56px;
   width: var(--activity-bar-width);
   background: var(--color-canvas);
   /* The divider is an INSET shadow, not a border: with border-box the rail's

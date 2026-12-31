@@ -28,16 +28,7 @@
      state that comes and goes with a surface. */
   top: calc(var(--tab-height) + var(--terminal-context-height) + var(--space-3));
   bottom: auto;
-  /* Past the activity bar, not merely inside the viewport: the rail is at the
-     window's trailing edge and its bottom zone holds global actions — the API
-     workbench and Settings — and a `danger` toast is sticky, so an overlap is
-     not a flicker but two buttons unreachable until somebody dismisses it.
-
-     The panel is deliberately NOT cleared as well: it collapses and it
-     resizes, and a toast over it is no worse than a toast over a pane. The
-     rail is the surface that is always present and always holds global
-     actions (nocx-u5zoc). */
-  right: calc(var(--space-4) + var(--activity-bar-width));
+  inset-inline-end: var(--space-4);
   z-index: 300;
   display: flex;
   flex-direction: column;
@@ -46,7 +37,7 @@
      right edge, so two notifications read as two different objects and a
      one-clause message was a 340px tooltip while a long one was 560px. The
      column is one measure now, and every card fills it. */
-  width: min(380px, calc(100vw - var(--activity-bar-width) - var(--space-8)));
+  width: min(380px, calc(100vw - var(--space-8)));
   align-items: center;
   gap: var(--space-2);
   pointer-events: none;

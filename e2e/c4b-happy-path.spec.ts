@@ -15,7 +15,14 @@
  */
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { test, expect, promptReady, resolveBackend } from './harness'
+import {
+  test,
+  expect,
+  promptReady,
+  resolveBackend,
+  setUpVaultThroughTheSheet,
+  SHARED_VAULT_PASSPHRASE,
+} from './harness'
 import type { Page } from './harness'
 import { readStand } from './stand'
 import {
@@ -34,12 +41,12 @@ const THEME_SELECT = '.ui-settings-row[data-key="ui.theme"] select'
 async function setTheme(page: Page, id: string): Promise<void> {
   if ((await page.evaluate(() => document.documentElement.getAttribute('data-theme'))) === id)
     return
-  await page.keyboard.press('Meta+,')
+  await page.keyboard.press('ControlOrMeta+,')
   await page.locator('.ui-grouped-nav__item[data-item="Interface"] button').click()
   await expect(page.locator(THEME_SELECT)).toBeVisible()
   await page.selectOption(THEME_SELECT, id)
   await page.waitForFunction((t) => document.documentElement.getAttribute('data-theme') === t, id)
-  await page.keyboard.press('Meta+w')
+  await page.keyboard.press('ControlOrMeta+w')
   await expect(page.locator('.nocx-tab-title').first()).not.toHaveText('')
   await page.mouse.move(1, 1)
 }
@@ -110,11 +117,21 @@ for (const theme of THEMES) {
       await expect(profileButton).toBeVisible({ timeout: 10_000 })
       await profileButton.click()
 
-      // 3. Wait for the SSH tab to become active and verify explicit target label in Run / Ask.
+      // 3. Complete "Set Up Vault" if opening the SSH profile triggered vault setup
+      //    (on a fresh/uninitialized vault), then wait for the remote target in Run / Ask.
+      const setupDialog = page.getByRole('dialog').filter({ hasText: 'Set Up Vault' })
       const activePane = page.locator('.pane.active')
-      const target = activePane.locator('[data-composer-target]')
+      const target = activePane.locator(
+        '[data-composer-target][data-target-tier="ssh"], [data-composer-target][data-target-tier="stage"], [data-composer-target][data-target-tier="prod"]',
+      )
+      await Promise.race([
+        setupDialog.waitFor({ state: 'visible', timeout: 20_000 }),
+        target.waitFor({ state: 'visible', timeout: 20_000 }),
+      ]).catch(() => undefined)
+      if (await setupDialog.isVisible().catch(() => false)) {
+        await setUpVaultThroughTheSheet(page, SHARED_VAULT_PASSPHRASE)
+      }
       await expect(target).toBeVisible({ timeout: 20_000 })
-      await expect(target).toHaveAttribute('data-target-tier', /^(ssh|stage|prod)$/)
       await expect(target).toContainText(fixture.host)
       await expect(target).toContainText(/\b(SSH|STAGE|PROD)\b/)
 

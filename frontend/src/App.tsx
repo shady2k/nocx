@@ -7,7 +7,6 @@ import { toastHostLabels } from './i18n/kit-labels'
  * for every part of the imperative chrome:
  *
  *   #tabbar             — TabStripBase mounts its Solid fragment here (horizontal)
- *   #vertical-tabstrip  — TabStripBase mounts here (vertical)
  *   #panes              — PaneManager appends tab panes here (Solid MUST never
  *                         render children beneath, key, or remount this element)
  *   #sidebar            — inspector sidebar panel, managed by mountSidebar
@@ -34,40 +33,11 @@ const App: Component<AppProps> = (props) => {
       <div id="tabbar" class="tabbar" />
       <div id="workspace">
         <div id="body">
-          {/* The vertical tab strip lists the panes, so it sits next to them,
-              at the window's LEADING edge. */}
-          <div id="vertical-tabstrip" />
           <div id="catalog-sidebar" />
           <div id="center-workspace">
             <div id="context-bar" />
             <div id="panes" />
           </div>
-          {/* The panel and its rail are LAST — the window's TRAILING edge — and
-              in both tab placements, unconditionally.
-
-              Not because they are app-level chrome. That was the old reason and
-              it was wrong: three of the six panel views render for whatever tab
-              is in front (Files, Ports and Git read activeOrigin /
-              activeProfileId), and the other three are window-scoped. A
-              window-scoped view is equally at home on either edge, and a
-              tab-scoped one placed BEFORE the thing that selects the tab is
-              not. So this edge is correct or neutral for all six and the
-              leading edge is wrong for three — the asymmetry is the reason, not
-              a generalisation about all of them, which is what the sentence
-              here used to be.
-
-              Only vertical placement had the defect: #tabbar is a sibling of
-              #workspace spanning the width above everything, so with horizontal
-              tabs the strip already dominated. The rail moves in BOTH anyway,
-              because chrome that changes sides when a display preference
-              changes costs the user more than the ordering it buys.
-
-              The trade is real and taken deliberately: traversal now reaches
-              the panel's content before the toolbar that chooses it. Painting
-              the rail rightmost with `order` while keeping it early in the DOM
-              would make DOM order disagree with visual order, which is the
-              worse defect. See
-              .internal/specs/2026-08-29-activity-bar-right-edge-design.md §5. */}
           <div id="sidebar" />
         </div>
       </div>

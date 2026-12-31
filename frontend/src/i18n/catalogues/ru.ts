@@ -71,11 +71,6 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
     '„Стабильный“ проверяет подписанный манифест последнего выпуска. „Ночные сборки“ — сборка из main за каждую ночь с изменениями, никем не проверенная до вас. Возврат на стабильный не понижает версию: ждите следующего выпуска или ставьте вручную.',
   'settings.update.channel.option.stable': 'Стабильный',
   'settings.update.channel.option.nightly': 'Ночные сборки',
-  'settings.tab.placement.label': 'Расположение вкладок',
-  'settings.tab.placement.description':
-    'Горизонтально располагает вкладки полосой сверху окна, как в классическом терминале. Вертикально — списком сбоку, как в IDE.',
-  'settings.tab.placement.option.horizontal': 'Горизонтально',
-  'settings.tab.placement.option.vertical': 'Вертикально',
   'settings.ssh.reconnect.label': 'При потере SSH-соединения',
   'settings.ssh.reconnect.description':
     '„Автоматически“ — новая оболочка на той же конечной точке сама, с повторами и паузой до пятнадцати секунд. „Спросить“ — кнопка на вкладке. „Никогда“ — вкладка остаётся одна с кнопкой. В любом случае кнопка на месте, вкладка открыта со всем выводом, а вернувшаяся оболочка — НОВАЯ: запущенное старой может ещё работать на сервере.',
@@ -644,6 +639,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'shell.commands': 'Команды',
   'shell.commands.shortcut': 'Команды ⌘K',
   'shell.panels': 'Панели',
+  'shell.panels.session': 'Сессия',
   'tabs.more.aria': 'Ещё',
   'tabs.showAll.aria': 'Показать все рабочие пространства',
   'tabs.filter.placeholder': 'Фильтровать вкладки…',

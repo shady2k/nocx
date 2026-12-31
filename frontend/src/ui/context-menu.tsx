@@ -22,6 +22,7 @@
  */
 import { For, Show, createEffect, createSignal, onCleanup, type Component } from 'solid-js'
 import { Portal } from 'solid-js/web'
+import CheckIcon from './icons/CheckIcon'
 import { clampMenuPosition } from './menu-geometry'
 
 export interface ContextMenuItem {
@@ -29,6 +30,10 @@ export interface ContextMenuItem {
   id: string
   label: string
   separatorBefore?: boolean
+  /** Label for the section beginning with this action. */
+  sectionLabel?: string
+  /** The view this action opens is already displayed. */
+  current?: boolean
   /**
    * The action's mark, from the kit's icon set. Optional, and a menu may mix
    * rows with and without one: the icon column is reserved either way, so the
@@ -67,6 +72,7 @@ export interface ContextMenuItem {
 }
 
 export interface ContextMenuProps {
+  variant?: 'panels'
   /**
    * One non-interactive line at the top, naming what the menu is ABOUT.
    *
@@ -207,6 +213,7 @@ export function ContextMenu(props: ContextMenuProps) {
       <Portal>
         <div
           class="ui-context-menu"
+          data-variant={props.variant}
           role="menu"
           data-testid={props['data-testid']}
           ref={(el) => {
@@ -246,26 +253,37 @@ export function ContextMenu(props: ContextMenuProps) {
                 void Promise.resolve(item.onSelect()).finally(settle)
               }
               return (
-                <button
-                  type="button"
-                  class="ui-context-menu__item"
-                  role="menuitem"
-                  data-item-id={item.id}
-                  data-separator-before={item.separatorBefore ? '' : undefined}
-                  disabled={busy() === item.id || item.disabled === true}
-                  data-busy={busy() === item.id ? '' : undefined}
-                  data-disabled={item.disabled === true ? '' : undefined}
-                  onClick={activate}
-                >
-                  <span class="ui-context-menu__icon" aria-hidden="true">
-                    <Show when={item.icon} keyed>
-                      {(Icon) => <Icon />}
+                <>
+                  <Show when={item.sectionLabel}>
+                    <div class="ui-context-menu__section-label">{item.sectionLabel}</div>
+                  </Show>
+                  <button
+                    type="button"
+                    class="ui-context-menu__item"
+                    role="menuitem"
+                    aria-current={item.current ? true : undefined}
+                    data-item-id={item.id}
+                    data-separator-before={item.separatorBefore ? '' : undefined}
+                    disabled={busy() === item.id || item.disabled === true}
+                    data-busy={busy() === item.id ? '' : undefined}
+                    data-disabled={item.disabled === true ? '' : undefined}
+                    onClick={activate}
+                  >
+                    <span class="ui-context-menu__icon" aria-hidden="true">
+                      <Show when={item.icon} keyed>
+                        {(Icon) => <Icon />}
+                      </Show>
+                    </span>
+                    <span class="ui-context-menu__label">
+                      {busy() === item.id ? item.busyLabel : item.label}
+                    </span>
+                    <Show when={item.current}>
+                      <span class="ui-context-menu__icon ui-context-menu__check" aria-hidden="true">
+                        <CheckIcon />
+                      </span>
                     </Show>
-                  </span>
-                  <span class="ui-context-menu__label">
-                    {busy() === item.id ? item.busyLabel : item.label}
-                  </span>
-                </button>
+                  </button>
+                </>
               )
             }}
           </For>

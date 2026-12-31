@@ -1446,7 +1446,6 @@ export async function mountPaneManager(
   const tabStrip = new HorizontalTabStrip()
   const manager = new PaneManager(
     bar,
-    bar,
     panes,
     c as unknown as import('../ipc').WSClient,
     cb,

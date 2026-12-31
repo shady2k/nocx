@@ -106,7 +106,6 @@ async function mountManager(createProfile: Mock) {
   } as unknown as ProfileClient
   const manager = new PaneManager(
     bar,
-    bar,
     panes,
     client as never,
     makeClipboard(),

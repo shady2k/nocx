@@ -34,7 +34,7 @@ were left behind (see [What is left out](#what-is-left-out)).
   "createdAt": "2026-08-12T14:30:05Z",
   "settings": {
     "overrides": {
-      "tab.placement": "vertical",
+      "ui.theme": "light",
       "clipboard.osc52Suppressed": true
     }
   },

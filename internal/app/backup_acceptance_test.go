@@ -35,7 +35,7 @@ func TestBackup_RoundTripThroughRealSocket(t *testing.T) {
 
 	// Set a non-default setting value.
 	setSetting := callAppWS(t, conn, "settings.set", map[string]any{
-		"key": "tab.placement", "value": "vertical",
+		"key": "ui.theme", "value": "light",
 	}, 2)
 	if setSetting.Error != nil {
 		t.Fatalf("settings.set: %+v", setSetting.Error)
@@ -77,7 +77,7 @@ func TestBackup_RoundTripThroughRealSocket(t *testing.T) {
 	}
 
 	mutateSetting := callAppWS(t, conn, "settings.set", map[string]any{
-		"key": "tab.placement", "value": "horizontal",
+		"key": "ui.theme", "value": "graphite",
 	}, 5)
 	if mutateSetting.Error != nil {
 		t.Fatalf("settings.set (mutate): %+v", mutateSetting.Error)
@@ -146,8 +146,8 @@ func TestBackup_RoundTripThroughRealSocket(t *testing.T) {
 	if err := json.Unmarshal(getSnap.Result, &snapshot); err != nil {
 		t.Fatalf("decode settings.getSnapshot: %v", err)
 	}
-	if val := snapshot.Values["tab.placement"]; val != "vertical" {
-		t.Errorf("restored tab.placement = %v, want vertical", val)
+	if val := snapshot.Values["ui.theme"]; val != "light" {
+		t.Errorf("restored ui.theme = %v, want light", val)
 	}
 
 	_ = conn.Close()
@@ -200,7 +200,7 @@ func TestBackup_RoundTripThroughRealSocket(t *testing.T) {
 	if err := json.Unmarshal(getSnap2.Result, &snapshot2); err != nil {
 		t.Fatalf("decode settings.getSnapshot (restart): %v", err)
 	}
-	if val := snapshot2.Values["tab.placement"]; val != "vertical" {
-		t.Errorf("persisted tab.placement = %v, want vertical", val)
+	if val := snapshot2.Values["ui.theme"]; val != "light" {
+		t.Errorf("persisted ui.theme = %v, want light", val)
 	}
 }

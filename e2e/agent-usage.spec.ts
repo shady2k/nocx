@@ -8,6 +8,7 @@ import {
   appReadyForInput,
   bindEndpoint,
   ensureAssistantVault,
+  enablePets,
   VaultBackend,
 } from './harness'
 import { FakeOpenAI } from './fake-openai'
@@ -115,6 +116,7 @@ for (const width of [1440, 640]) {
     const password = 'usage-e2e-vault-password'
     const endpoint = await backend.start(configurePiHome(root, fake.baseUrl()))
     try {
+      await enablePets(endpoint)
       await page.setViewportSize({ width, height: 900 })
       await bindEndpoint(page, endpoint)
       await page.goto('/')

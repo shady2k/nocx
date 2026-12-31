@@ -84,7 +84,7 @@ html {
      of the same number would be the dead twin this token used to be. */
   /* Legacy activity-bar geometry only; the inspector and toasts do not reserve this slot. */
   --activity-bar-width: 56px;
-  --tab-height: 44px;
+  --tab-height: 50px;
   /* 184px minimum for a horizontal tab (spec §3, §1.10); the existing 220px
      cap is unchanged and lives with the tab strip's own CSS, not here. */
   --terminal-tab-min-width: 184px;
@@ -116,7 +116,7 @@ html {
   --terminal-ui-line-height: 20px;
   /* PaneContext (spec §1.3): 40px for a single pane, 44px once a pane shows
      split/remote identity alongside the local one. */
-  --terminal-context-height: 40px;
+  --terminal-context-height: 56px;
   --terminal-split-context-height: 44px;
   /* ComposerFrame's outer card (spec §1.2): 12px on every side that matters
      — inline/bottom margin from the pane, and the padding inside the card. */

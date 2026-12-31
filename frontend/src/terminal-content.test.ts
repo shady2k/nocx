@@ -16198,7 +16198,7 @@ describe('the ask entry gesture (nocx-4wtlh)', () => {
       // anything is submitted. The registry's label ('Shell') is untouched
       // — the indicator maps the target to what the person does.
       expect(activeLabel(content)).toBe('Shell')
-      expect(indicatorOf(ed)?.textContent).toBe('Run')
+      expect(indicatorOf(ed)?.querySelector('[aria-checked="true"]')?.textContent).toBe('Run')
       expect(indicatorOf(ed)?.dataset.target).toBe('shell')
 
       const inputIntentCount = () =>
@@ -16226,7 +16226,7 @@ describe('the ask entry gesture (nocx-4wtlh)', () => {
       // The editor is re-shown (the next prompt, as the lifecycle would);
       // the indicator still renders what the registry reports.
       ed.show()
-      expect(indicatorOf(ed)?.textContent).toBe('Run')
+      expect(indicatorOf(ed)?.querySelector('[aria-checked="true"]')?.textContent).toBe('Run')
       const sentAfterShell = inputIntentCount()
       typeAndAsk(ed, content, 'what does docs mean?')
       await vi.waitFor(() => {
@@ -16256,7 +16256,7 @@ describe('the ask entry gesture (nocx-4wtlh)', () => {
       // nothing but the person moves it back; the indicator says so.
       expect(ed.isVisible).toBe(true)
       expect(activeLabel(content)).toBe('Agent')
-      expect(indicatorOf(ed)?.textContent).toBe('Ask')
+      expect(indicatorOf(ed)?.querySelector('[aria-checked="true"]')?.textContent).toBe('Ask')
     } finally {
       teardown()
     }
@@ -17076,13 +17076,13 @@ describe('the ask entry gesture (nocx-4wtlh)', () => {
       expect(view.contentDOM.textContent).toBe('ls -la')
       expect(view.state.selection.main.head).toBe('ls -la'.length)
       // Still there while typing, and still outside the text.
-      expect(indicatorOf(ed)?.textContent).toBe('Run')
+      expect(indicatorOf(ed)?.querySelector('[aria-checked="true"]')?.textContent).toBe('Run')
       expect(view.contentDOM.querySelector('.ui-mode-indicator')).toBeNull()
 
       // A real selection in the draft does not hide it: a person selecting
       // part of their command still wants to know where Enter goes.
       view.dispatch({ selection: { anchor: 0, head: 2 } })
-      expect(indicatorOf(ed)?.textContent).toBe('Run')
+      expect(indicatorOf(ed)?.querySelector('[aria-checked="true"]')?.textContent).toBe('Run')
     } finally {
       teardown()
     }
@@ -17134,20 +17134,20 @@ describe('the ask entry gesture (nocx-4wtlh)', () => {
       content.setVisible(true)
       _resetThemeState()
       ed.show()
-      expect(indicatorOf(ed)?.textContent).toBe('Run')
+      expect(indicatorOf(ed)?.querySelector('[aria-checked="true"]')?.textContent).toBe('Run')
 
       // The explicit switch: the registry's active target is the agent —
       // its label is still the registry's 'Agent', while the indicator
       // says what the person does: Ask.
       submitKey(ed, { metaKey: true })
       expect(activeLabel(content)).toBe('Agent')
-      expect(indicatorOf(ed)?.textContent).toBe('Ask')
+      expect(indicatorOf(ed)?.querySelector('[aria-checked="true"]')?.textContent).toBe('Ask')
       expect(indicatorOf(ed)?.dataset.target).toBe('agent')
 
       // And back: the switch is a toggle, and the word follows it.
       submitKey(ed, { metaKey: true })
       expect(activeLabel(content)).toBe('Shell')
-      expect(indicatorOf(ed)?.textContent).toBe('Run')
+      expect(indicatorOf(ed)?.querySelector('[aria-checked="true"]')?.textContent).toBe('Run')
     } finally {
       teardown()
     }
@@ -17177,7 +17177,7 @@ describe('the ask entry gesture (nocx-4wtlh)', () => {
       submitKey(ed, { metaKey: true })
       expect(activeLabel(content)).toBe('Agent')
       expect(ed.getDoc()).toBe('')
-      expect(indicatorOf(ed)?.textContent).toBe('Ask')
+      expect(indicatorOf(ed)?.querySelector('[aria-checked="true"]')?.textContent).toBe('Ask')
       expect(indicatorOf(ed)?.dataset.tone).toBe('info')
       expect(indicatorOf(ed)?.classList.contains('ui-mode-indicator')).toBe(true)
 
@@ -17191,7 +17191,7 @@ describe('the ask entry gesture (nocx-4wtlh)', () => {
       expect(ed.getDoc()).toBe('git status --short')
       expect(ed.getSelection()).toEqual({ from: 4, to: 8 })
       expect(ed.getScrollTop()).toBe(7)
-      expect(indicatorOf(ed)?.textContent).toBe('Run')
+      expect(indicatorOf(ed)?.querySelector('[aria-checked="true"]')?.textContent).toBe('Run')
       expect(indicatorOf(ed)?.dataset.tone).toBe('neutral')
 
       // And the agent's own draft survives the round trip in the other
@@ -20142,31 +20142,23 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
     el.click()
   }
 
-  /** The person's own explicit switch, pressed on the indicator — the
-   *  twin of ⌘Enter and the one these tests reach for, because what they
-   *  are about is the CHIP. The chord's own owner is a pane-level capture
-   *  listener that an off-screen, detached fixture cannot reach, and it has
-   *  its own specs (nocx-a7mw7.6).
-   *
-   *  nocx-9bpeq.15 turned the click into a menu open (ui/mode-indicator.ts:
-   *  a kit ContextMenu, role="menu"/"menuitem", the active row wearing the
-   *  check icon — see its own test for the same shape). A bare mousedown no
-   *  longer toggles anything, so this opens the menu and picks whichever
-   *  row is NOT the active one — the toggle these tests rely on, since Run
-   *  and Ask are the only two registered targets. */
+  // The Run / Ask segments delegate clicks to the document, so these
+  // fixtures mount the composer in the document before selecting a target.
   const switchToAsk = (content: TerminalContent): void => {
-    const el = editorOf(content).root.querySelector<HTMLButtonElement>('.ui-mode-indicator')
-    if (!el) throw new Error('no mode indicator to switch with')
-    el.click()
-    const items = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
-    const inactive = items.find((i) => i.querySelector('.ui-context-menu__icon svg') === null)
-    if (!inactive) throw new Error('no inactive mode-indicator row to pick')
-    inactive.click()
+    const next = editorOf(content).root.querySelector<HTMLButtonElement>(
+      '.ui-mode-indicator [role="radio"][aria-checked="false"]',
+    )
+    if (!next) throw new Error('no inactive composer target to pick')
+    next.click()
   }
 
   it('shows no model chip while Enter goes to the shell', async () => {
     const { client } = statusClient(READY_ANSWERING)
-    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
     try {
       expect(chipsOf(content)).toEqual([])
     } finally {
@@ -20176,7 +20168,11 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
 
   it('names the model that will answer once the target is the assistant', async () => {
     const { client } = statusClient(READY_ANSWERING)
-    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
     try {
       switchToAsk(content)
       await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter · m-a']))
@@ -20187,7 +20183,11 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
 
   it('takes the chip away again when the person switches back to Run', async () => {
     const { client } = statusClient(READY_ANSWERING)
-    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
     try {
       switchToAsk(content)
       await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter · m-a']))
@@ -20199,7 +20199,11 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
   })
   it('keeps an empty grant hidden in Run and Ask', async () => {
     const { client } = statusClient(READY_ANSWERING)
-    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
     try {
       content.setVisible(true)
       const grant = editorOf(content).root.querySelector<HTMLElement>('[data-control="grant"]')!
@@ -20218,7 +20222,11 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
 
   it('keeps the visible Ask chips ordered with the grant last', async () => {
     const { client } = statusClient(READY_ANSWERING)
-    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
     try {
       switchToAsk(content)
       await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter · m-a']))
@@ -20238,7 +20246,11 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
 
   it('offers the repair action when the chosen model is missing', async () => {
     const { client } = statusClient(MISSING_MODEL_ANSWERING)
-    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
     try {
       switchToAsk(content)
       await vi.waitFor(() =>
@@ -20255,6 +20267,7 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
     const { content, teardown } = await mountTerminal(
       makeClipboard(),
       {
+        attachToDocument: true,
         hooks: {
           onOpenAgentSettings: () => opened.push('agent-installed'),
         },
@@ -20283,6 +20296,7 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
     const { content, teardown } = await mountTerminal(
       makeClipboard(),
       {
+        attachToDocument: true,
         hooks: {
           onOpenAgentSettings: () => opened.push('agent-installed'),
         },
@@ -20344,7 +20358,11 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
     'uses the durable chat status after a %s first turn',
     async (terminalState) => {
       const { client, state } = statusClient({ ...READY_ANSWERING, chatActive: false })
-      const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+      const { content, teardown } = await mountTerminal(
+        makeClipboard(),
+        { attachToDocument: true },
+        client,
+      )
       try {
         content.setVisible(true)
         switchToAsk(content)
@@ -20376,7 +20394,11 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
 
   it('opens on Enter with stale unavailability and a pending status read', async () => {
     const { client, state } = statusClient(NOT_INSTALLED_ANSWERING)
-    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
     let releaseRead!: (status: AgentStatusResult) => void
     const statusRead = new Promise<AgentStatusResult>((resolve) => {
       releaseRead = resolve
@@ -20462,7 +20484,11 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
     client.dispatcher.call.mockImplementation((...args) =>
       args[0] === 'agent.newChat' ? pending : call(...args),
     )
-    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
     try {
       content.setVisible(true)
       switchToAsk(content)
@@ -20495,7 +20521,11 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
     client.dispatcher.call.mockImplementation((...args) =>
       args[0] === 'agent.status' && previousReadInFlight ? joinedStatus() : call(...args),
     )
-    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
     try {
       content.setVisible(true)
       switchToAsk(content)
@@ -20523,7 +20553,11 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
     // pane coming back to the front is the moment the facts can have
     // changed — the Endpoints form lives in another pane.
     const { client, state } = statusClient(NOT_INSTALLED_ANSWERING)
-    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
     try {
       switchToAsk(content)
       await vi.waitFor(() =>
@@ -20542,7 +20576,11 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
 
   it('asks again when the socket comes back', async () => {
     const { client, state } = statusClient(MISSING_MODEL_ANSWERING)
-    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
     try {
       switchToAsk(content)
       await vi.waitFor(() =>
@@ -20564,7 +20602,11 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
     // announcement, made while the chip is on screen and nobody is
     // navigating anywhere.
     const { client, state } = statusClient(MISSING_MODEL_ANSWERING)
-    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
     try {
       content.setVisible(true)
       switchToAsk(content)
@@ -20587,7 +20629,11 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
     // The same rule the show follows: a Run pane has no chip, so nothing can
     // have gone stale in front of anybody, and it asks nobody anything.
     const { client, state } = statusClient(READY_ANSWERING)
-    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
     try {
       content.setVisible(true)
       notifyAiConfigChanged()
@@ -20603,7 +20649,11 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
     // Settings is in front while the write is made. This pane is hidden, and
     // its show will read the facts when the person comes back.
     const { client, state } = statusClient(READY_ANSWERING)
-    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
     try {
       switchToAsk(content)
       await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter · m-a']))
@@ -20620,7 +20670,11 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
 
   it('stops listening for configuration writes once the pane is gone', async () => {
     const { client, state } = statusClient(READY_ANSWERING)
-    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
     content.setVisible(true)
     switchToAsk(content)
     await vi.waitFor(() => expect(chipsOf(content)).toEqual(['openrouter · m-a']))
@@ -20634,7 +20688,11 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
 
   it('does not ask while Enter goes to the shell — a Run pane pays no readiness call', async () => {
     const { client, state } = statusClient(READY_ANSWERING)
-    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
     try {
       content.setVisible(true)
       client._fireReconnect()
@@ -20685,7 +20743,11 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
         startedAt: '2026-08-08T12:00:00Z',
       })
     })
-    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
     try {
       content.setVisible(true)
       switchToAsk(content)
@@ -20724,7 +20786,11 @@ describe('the model chip in the composer (nocx-rikz5)', () => {
         startedAt: '2026-08-08T12:00:00Z',
       })
     })
-    const { content, teardown } = await mountTerminal(makeClipboard(), {}, client)
+    const { content, teardown } = await mountTerminal(
+      makeClipboard(),
+      { attachToDocument: true },
+      client,
+    )
     try {
       switchToAsk(content) // ask #0 — the OLD facts
       content.setVisible(true) // ask #1 — the NEW facts
@@ -25368,10 +25434,10 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       viewOf(editor).contentDOM.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
       )
-      await vi.waitFor(() =>
-        expect(list!.querySelector('.ui-person-message')?.textContent).toContain(steer),
-      )
-      expect(list!.scrollTop + list!.clientHeight).toBeGreaterThanOrEqual(list!.scrollHeight - 2)
+      await vi.waitFor(() => {
+        expect(list!.querySelector('.ui-person-message')?.textContent).toContain(steer)
+        expect(list!.scrollTop + list!.clientHeight).toBeGreaterThanOrEqual(list!.scrollHeight - 2)
+      })
 
       // The freeze/thaw transition measures the nested surface mid-layout, so
       // the list reports a zero viewport for the length of one mutation. That
@@ -27376,7 +27442,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
         answering: { ready: true, reason: null, agentId: 'test', model: 'test-model' },
       })
     })
-    const { content, teardown } = await mountTerminal(
+    const { content, tab, teardown } = await mountTerminal(
       makeClipboard(),
       { attachToDocument: true },
       client,
@@ -27417,10 +27483,10 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       )
       await vi.waitFor(() => expect(editorOf(content).isVisible).toBe(true))
       await vi.waitFor(() =>
-        expect(document.querySelector<HTMLElement>('.nocx-freeze-frame')).not.toBeNull(),
+        expect(tab.pane.querySelector<HTMLElement>('.nocx-freeze-frame')).not.toBeNull(),
       )
 
-      const freezeFrame = document.querySelector<HTMLElement>('.nocx-freeze-frame')
+      const freezeFrame = tab.pane.querySelector<HTMLElement>('.nocx-freeze-frame')
       expect(freezeFrame).not.toBeNull()
       const rows = Array.from(freezeFrame!.querySelectorAll<HTMLElement>('.nocx-freeze-frame__row'))
       expect(rows).toHaveLength(4)
@@ -27437,24 +27503,22 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       selection.addRange(range)
       document.dispatchEvent(new Event('selectionchange'))
 
-      await vi.waitFor(() =>
-        expect(
-          document.querySelector<HTMLButtonElement>('.mark-affordance .ui-button'),
-        ).not.toBeNull(),
-      )
-      const affordance = document.querySelector<HTMLButtonElement>('.mark-affordance .ui-button')
-      expect(affordance).not.toBeNull()
-      affordance!.click()
-
-      await vi.waitFor(() =>
-        expect(
-          document.querySelector<HTMLElement>('[data-control="grant"]')?.textContent,
-        ).toContain('· 1'),
-      )
+      const markSelection = async (): Promise<void> => {
+        const offer = await vi.waitFor(() => {
+          const offers = document.querySelectorAll<HTMLButtonElement>('.mark-affordance .ui-button')
+          const visibleOffers = [...offers].filter(
+            (button) => button.parentElement?.style.display === 'block',
+          )
+          expect(visibleOffers.map((button) => button.textContent)).toEqual(['Mark 2 lines'])
+          return visibleOffers[0]
+        })
+        offer.click()
+      }
+      await markSelection()
 
       // Counted as a person mark, and the rows are painted as granted.
-      const chip = document.querySelector<HTMLElement>('[data-control="grant"]')
-      expect(chip?.textContent).toContain('· 1')
+      const chip = editorOf(content).root.querySelector<HTMLElement>('[data-control="grant"]')
+      await vi.waitFor(() => expect(chip?.textContent).toContain('· 1'))
       expect(rows[1].dataset.granted).toBe('true')
       expect(rows[2].dataset.granted).toBe('true')
       expect(rows[0].dataset.granted).toBeUndefined()
@@ -27480,12 +27544,7 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       selection.removeAllRanges()
       selection.addRange(range)
       document.dispatchEvent(new Event('selectionchange'))
-      await vi.waitFor(() =>
-        expect(
-          document.querySelector<HTMLButtonElement>('.mark-affordance .ui-button'),
-        ).not.toBeNull(),
-      )
-      document.querySelector<HTMLButtonElement>('.mark-affordance .ui-button')!.click()
+      await markSelection()
       await vi.waitFor(() => expect(chip?.textContent).toContain('· 1'))
 
       // And dismissing the row mark leaves the whole screen attached: the

@@ -462,3 +462,28 @@
 .ui-button[data-mono='true']:hover:not(:disabled) {
   color: var(--color-text-muted);
 }
+
+.ui-button[data-leading-icon='true'] {
+  gap: calc(var(--space-2) + var(--space-1) / 2);
+  padding-inline: var(--space-3);
+  font-size: var(--font-size-sm);
+}
+
+.ui-button[data-leading-icon='true'] > svg {
+  width: var(--icon-size-md);
+  height: var(--icon-size-md);
+}
+
+.ui-button[data-variant='chip'][data-tone='neutral'] {
+  height: 30px;
+  font-size: var(--font-size-sm);
+  background: var(--color-chrome);
+  border-color: var(--color-divider);
+  color: var(--color-text-muted);
+}
+
+.ui-button[data-variant='chip'][data-tone='neutral'][aria-selected='true'] {
+  background: color-mix(in srgb, var(--color-accent), transparent 88%);
+  border-color: color-mix(in srgb, var(--color-accent), transparent 50%);
+  color: var(--color-accent);
+}

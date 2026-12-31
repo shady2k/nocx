@@ -67,7 +67,7 @@ import { AgentRulesClient } from './agent-rules-client'
 import { CalibrationClient } from './calibration-client'
 import { TypingClient } from './typing-client'
 import { AgentClient } from './agent'
-import { HorizontalTabStrip, VerticalTabStrip } from './tab-strip'
+import { HorizontalTabStrip } from './tab-strip'
 import { SurfaceRegistry, SURFACE_ID_SETTINGS } from './surface-registry'
 import { apiSidebarAction, registerApiSurface } from './api'
 import { createApiWorkbenchServices, nativePickers } from './api/api-client'
@@ -273,7 +273,6 @@ function main(): void {
   // the window, not of whichever pane happens to be in front.
   const petOverlay = mountWindowPet(document.getElementById('app')!)
   const bar = document.getElementById('tabbar')!
-  const verticalStripHost = document.getElementById('vertical-tabstrip')!
   const panes = document.getElementById('panes')!
   const sidebarPanel = document.getElementById('sidebar')!
   const catalogSidebarHost = document.getElementById('catalog-sidebar')!
@@ -706,28 +705,13 @@ function main(): void {
   document.addEventListener('keydown', reportActivity, true)
   document.addEventListener('mousedown', reportActivity, true)
 
-  // The generated-screen invariant says no setting key appears in the frontend,
-  // and it is about the SCREEN: settings.ts and settings-content.ts render from
-  // declarations so a new setting costs one MustRegister* call in Go and zero
-  // frontend changes. The composition root is a different thing — a CONSUMER
-  // that acts on one specific setting — and a consumer has to name what it
-  // consumes. So the key is named here, deliberately, and only here.
-  //
-  // The alternative was tried and rejected: identifying the declaration by
-  // section "Interface" plus control "select" reads as key-free but is a latent
-  // bug, because it silently resolves to whichever select comes first in
-  // declaration order. nocx-8yg.6 (colour schemes) is already filed and would
-  // add exactly such a select to Interface, at which point tab placement would
-  // stop working with nothing on screen to say why.
-  const PLACEMENT_KEY = 'tab.placement'
   const THEME_KEY = 'ui.theme'
   // The locale selector is a consumed setting in the same sense as the theme:
   // named here, deliberately, and only here (the comment above THEME_KEY is
   // the whole argument). The i18n module itself never names a settings key.
   const LANGUAGE_KEY = 'ui.language'
   // The update channel is one more consumed setting (nocx-1ebrs.35.1): the
-  // same rule as PLACEMENT_KEY above — named here, deliberately, and only
-  // here, because a consumer names what it consumes.
+  // same rule as THEME_KEY above: a consumer names what it consumes.
   const UPDATE_CHANNEL_KEY = 'update.channel'
 
   // The declared default, painted BEFORE the snapshot arrives: the first
@@ -737,7 +721,6 @@ function main(): void {
   let initialSettingsRevision = 0
   const [hiddenKindIds, setHiddenKindIds] = createSignal<ReadonlySet<string>>(new Set())
 
-  let placement: unknown = 'horizontal'
   // The sidebar and tab strip start from declared defaults so the shell can be
   // built before the first socket attempt. The backend mirror overwrites them
   // on the first online lifecycle event.
@@ -761,7 +744,7 @@ function main(): void {
   const [railDialogOpen, setRailDialogOpen] = createSignal(false)
   const [displayRevision, setDisplayRevision] = createSignal(0)
   const notifyDisplayChange = () => setDisplayRevision((revision) => revision + 1)
-  const tabStrip = new HorizontalTabStrip() as HorizontalTabStrip | VerticalTabStrip
+  const tabStrip = new HorizontalTabStrip()
 
   // The layout chain, which the backend owns and the renderer renders
   // (nocx-isoph.4). Constructed here, beside every other wire client, and
@@ -789,7 +772,6 @@ function main(): void {
 
   const tm = new PaneManager(
     bar,
-    verticalStripHost,
     panes,
     client,
     clipboard,
@@ -1601,13 +1583,6 @@ function main(): void {
         // Replace the complete projection atomically. FeedStore reads this
         // same signal, so a settings batch cannot expose a partial hidden set.
         setHiddenKindIds(hiddenNotificationKinds(snap.values))
-        const next = snap.values[PLACEMENT_KEY] ?? 'horizontal'
-        if (next !== placement) {
-          placement = next
-          const newStrip = next === 'vertical' ? new VerticalTabStrip() : new HorizontalTabStrip()
-          wireQuickConnect(newStrip)
-          tm.replaceStrip(newStrip)
-        }
         // Theme setting changed — reconcile against Go's value (ADR-0013 §8.1).
         reconcileThemeFromGo(snap.values[THEME_KEY] as string | undefined)
         // The language changed — every surface reading t() re-renders through
@@ -1953,6 +1928,14 @@ function main(): void {
     return count > 0 ? `${base}: ${branch} · ${count}` : `${base}: ${branch}`
   }
 
+  function openVaultFromContext(): void {
+    if (vaultController.status()?.state === 'unsealed') {
+      openSettingsPane().openPage('secrets')
+    } else {
+      vaultController.openUnlock('use its secrets')
+    }
+  }
+
   mountShellContextBar(contextBarHost, {
     visible: () => contextBarVisible(),
     activeInspectorView: () => activeInspectorView(),
@@ -1965,13 +1948,7 @@ function main(): void {
     onToggleInspector: (viewId) => {
       sidebar?.toggleView(viewId)
     },
-    onOpenVault: () => {
-      if (vaultController.status()?.state === 'unsealed') {
-        openSettingsPane().openPage('secrets')
-      } else {
-        vaultController.openUnlock('use its secrets')
-      }
-    },
+    onOpenVault: openVaultFromContext,
     onOpenServices: () => openServerModule('services'),
     onOpenApi: () => {
       apiSidebarAction().onActivate()
@@ -2329,8 +2306,6 @@ function main(): void {
   mountSettingsShortcut(openSettingsPane)
 
   // ── Quick-connect picker (nocx-imkb.7) ──────────────────────────────
-  // Both the initial tab strip AND replacement strips (via replaceStrip)
-  // need onQuickConnect wired — the helper ensures no strip is missed.
 
   const qcContainer = document.createElement('div')
   document.body.append(qcContainer)
@@ -2486,19 +2461,38 @@ function main(): void {
             run: () => void restartServer.run(),
           }
         : undefined,
-      () =>
-        remoteReconnectTargets().length > 0
+      () => [
+        {
+          id: '__settings__',
+          kind: 'command',
+          label: t('app.page.settings', 'Settings'),
+          run: () => openSettingsPane(),
+        },
+        {
+          id: '__customize_rail__',
+          kind: 'command',
+          label: t('rail.customize', 'Customize rail…'),
+          run: () => setRailDialogOpen(true),
+        },
+        ...SERVER_MODULES.map((module) => ({
+          id: `__server_module_${module.id}__`,
+          kind: 'command' as const,
+          label: module.title(),
+          run: () => openServerModule(module.id),
+        })),
+        ...(remoteReconnectTargets().length > 0
           ? [
               {
                 id: remoteReconnectCommand.id,
-                kind: 'command',
+                kind: 'command' as const,
                 label: remoteReconnectCommand.label,
                 detail: remoteReconnectCommand.detail,
                 drill: remoteReconnectCommand,
                 run: () => {},
               },
             ]
-          : [],
+          : []),
+      ],
     ),
     sshProvider,
     // Snippets: one kind set of its own (the 'snippets' variant), so its
@@ -2615,24 +2609,10 @@ function main(): void {
   }
   tm.onSnippetAccepted = (id) => fireSnippetById(id)
 
-  function wireQuickConnect(strip: typeof tabStrip) {
-    strip.onQuickConnect = () => qc.show()
-    strip.onInsertSecret = () => qc.showSecrets()
-    // The snippets action (design §10.3): the library without knowing the
-    // chord — the SAME palette the chord opens, exactly as the key icon
-    // beside it opens the secret list. Wired here, in the helper every
-    // strip construction and replacement goes through: a callback set only
-    // on the first strip works until the orientation changes and then
-    // silently stops.
-    strip.onSnippets = () => qc.showSnippets()
-    // "New note" (design §6.3): the SAME path as ⌥⌘N below, so the store
-    // makes the note before a tab exists over it and the failure says why.
-    // A chord is only a shortcut once you know it exists — until then this
-    // row is the whole feature, which is why it is wired here beside the
-    // other three rather than left to the panel a person has to find first.
-    strip.onNewNote = () => void createAndOpenNote()
-  }
-  wireQuickConnect(tabStrip)
+  tabStrip.onQuickConnect = () => qc.show()
+  tabStrip.onInsertSecret = () => qc.showSecrets()
+  tabStrip.onSnippets = () => qc.showSnippets()
+  tabStrip.onNewNote = () => void createAndOpenNote()
 
   tabStrip.setShellControls({
     leftOpen: () => shellLayout.catalogOpen(),
@@ -2642,49 +2622,69 @@ function main(): void {
       if (next) refreshCatalogProfiles()
     },
     panelItems: () => {
-      const global = [NOTIFICATIONS_VIEW, operationsView, notesView]
       const visible = new Set(visiblePanelIds())
-      const hasOrigin = !!activeOrigin()
-      const globalViews = global.filter((view) => visible.has(view.id))
-      const contextViews = hasOrigin
-        ? sidebarViews.filter((view) => !global.includes(view) && visible.has(view.id))
-        : []
-      return [...globalViews, ...contextViews]
-        .map((view, index) => {
+      const globals = [NOTIFICATIONS_VIEW, operationsView, notesView]
+        .filter((view) => visible.has(view.id))
+        .map((view) => {
           const count = view.status?.()?.count ?? 0
           const title = view.title()
           return {
             id: view.id,
             icon: icons[view.icon],
-            separatorBefore: globalViews.length > 0 && index === globalViews.length,
             label: count > 0 ? `${title} · ${count}` : title,
             onSelect: () => sidebar?.revealView(view.id),
           }
         })
-        .concat(
-          hasOrigin && visible.has(serverModuleRailId('services'))
-            ? [
-                {
-                  id: 'services',
-                  icon: icons.ActivityIcon,
-                  separatorBefore: false,
-                  label: t('rail.server.module.services.title', 'Services'),
-                  onSelect: () => openServerModule('services'),
-                },
-              ]
-            : [],
-        )
-        .concat([
-          {
-            id: 'rail-customize',
-            icon: icons.SlidersHorizontalIcon,
-            separatorBefore: true,
-            label: t('rail.customize', 'Customize rail…'),
-            onSelect: () => {
-              setRailDialogOpen(true)
+      const origin = activeOrigin()
+      const sessionTitle = origin ? tm.sessionDisplayName(origin.sessionId) : null
+      const sessionItems = origin
+        ? [
+            {
+              id: gitView.id,
+              icon: icons[gitView.icon],
+              label: gitView.title(),
+              onSelect: () => sidebar?.revealView(gitView.id),
             },
-          },
-        ])
+            {
+              id: PORTS_VIEW.id,
+              icon: icons[PORTS_VIEW.icon],
+              label: PORTS_VIEW.title(),
+              onSelect: () => sidebar?.revealView(PORTS_VIEW.id),
+            },
+            {
+              id: serverModuleRailId('services'),
+              icon: icons.ServerIcon,
+              label: t('rail.server.module.services.title', 'Services'),
+              onSelect: () => openServerModule('services'),
+            },
+            {
+              id: filesView.id,
+              icon: icons[filesView.icon],
+              label: filesView.title(),
+              onSelect: () => sidebar?.revealView(filesView.id),
+            },
+            {
+              id: 'vault',
+              icon: icons.KeyIcon,
+              label: t('contextBar.vault', 'Vault'),
+              onSelect: openVaultFromContext,
+            },
+            {
+              id: 'api',
+              icon: icons.CodeIcon,
+              label: t('contextBar.api', 'API'),
+              onSelect: () => apiSidebarAction().onActivate(),
+            },
+          ].filter((item) => item.id === 'vault' || item.id === 'api' || visible.has(item.id))
+        : []
+      return [...globals, ...sessionItems].map((item) => ({
+        ...item,
+        current: inspectorOpen() && activeInspectorView() === item.id,
+        sectionLabel:
+          origin && item === sessionItems[0]
+            ? `${sessionTitle ?? t('shell.panels.session', 'Session')} · ${origin.host ?? 'LOCAL'}`
+            : undefined,
+      }))
     },
     unread: () => feedStore.unreadCount(),
     operations: () => ({
@@ -2696,9 +2696,6 @@ function main(): void {
     rightOpen: () => inspectorOpen(),
     onToggleRight: () => {
       sidebar?.toggleCollapsed()
-    },
-    onOpenSettings: () => {
-      openSettingsPane()
     },
     updateIndicator: {
       available: () => updateController.state().kind !== 'hidden',
@@ -2727,7 +2724,7 @@ function main(): void {
   // Cmd/Ctrl+Shift+P opens the PALETTE (nocx-4t37): commands and hosts
   // mixed, each row typed on the right; target-needing commands drill in.
   // Chosen to match the command-palette convention. The tab-strip caret
-  // (wireQuickConnect above) stays the plain server list. Does not collide
+  // (the strip action above) stays the plain server list. Does not collide
   // with PaneManager (Ctrl+T/W/1-9), the terminal (single keystrokes), or
   // CodeMirror (which does not register this binding in its keymap).
   document.addEventListener('keydown', (e) => {
@@ -2990,14 +2987,6 @@ function main(): void {
         if (generation !== connectionGeneration || !dispatcher.connected) return
         initialSettingsRevision = snap.revision
         setHiddenKindIds(hiddenNotificationKinds(snap.values))
-        const nextPlacement = snap.values[PLACEMENT_KEY] ?? 'horizontal'
-        if (nextPlacement !== placement) {
-          placement = nextPlacement
-          const newStrip =
-            nextPlacement === 'vertical' ? new VerticalTabStrip() : new HorizontalTabStrip()
-          wireQuickConnect(newStrip)
-          tm.replaceStrip(newStrip)
-        }
         reconcileThemeFromGo(snap.values[THEME_KEY] as string | undefined, appliedThemeId)
         reconcileLocaleFromGo(snap.values[LANGUAGE_KEY] as string | undefined)
         applyOutputWrap(snap.values[OUTPUT_WRAP_KEY])

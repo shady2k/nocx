@@ -40,7 +40,7 @@
  * to stop the panel swallowing the panes, and 640 keeps that true on any
  * window the app runs on.
  *
- * The default is 240px — today's width, unchanged for the user who never
+ * The default follows the C4b inspector width for a user who never
  * drags. MIN/MAX/DEFAULT are mirrored in internal/uistate's ClampSidebarWidth,
  * which is what actually validates the persisted value; move the numbers in
  * both places.
@@ -49,7 +49,7 @@
 export const SIDEBAR_WIDTH_MIN = 200
 export const SIDEBAR_WIDTH_MAX = 640
 export const SIDEBAR_WIDTH_STEP = 8
-export const SIDEBAR_WIDTH_DEFAULT = 240
+export const SIDEBAR_WIDTH_DEFAULT = 304
 
 /** Clamp a width to the declared bounds and round it to a whole pixel.
  *  Non-finite values (a corrupted persisted value) fall back to the default
@@ -67,7 +67,7 @@ export function clampSidebarWidth(width: number): number {
 }
 
 /** Apply a width to the panel. The stylesheet reads `--sidebar-width` with
- *  a 240px fallback (frontend/src/style.css `#sidebar`), so a panel this
+ *  a 304px fallback (frontend/src/style.css `#sidebar`), so a panel this
  *  was never called on still renders the default. */
 export function applySidebarWidth(panel: HTMLElement, width: number): void {
   panel.style.setProperty('--sidebar-width', `${clampSidebarWidth(width)}px`)

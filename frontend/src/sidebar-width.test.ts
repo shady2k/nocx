@@ -21,7 +21,7 @@ describe('bounds', () => {
     // reasoning. If they move, the comment and internal/uistate move too.
     expect(SIDEBAR_WIDTH_MIN).toBe(200)
     expect(SIDEBAR_WIDTH_MAX).toBe(640)
-    expect(SIDEBAR_WIDTH_DEFAULT).toBe(240)
+    expect(SIDEBAR_WIDTH_DEFAULT).toBe(304)
   })
 
   it('yields a WHOLE number of pixels, whatever the pointer said', () => {

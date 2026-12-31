@@ -166,7 +166,6 @@ export class Pane implements PaneHost {
   private _colour: string | null = null
   private _pinned = false
   private _groupKey = ''
-  private _depth = 0
   private _agentStatus: AgentStatus | null = null
   /** The settle window between "this pane looks idle" and "its work
    *  finished" (nocx-n3nfg, notification design §3.4). The pane owns the
@@ -277,30 +276,15 @@ export class Pane implements PaneHost {
     this.onDisplayChange?.()
   }
 
-  /**
-   * WHERE THE STRIP DRAWS THIS ROW: which group it is under, and how far in
-   * (nocx-isoph.5).
-   *
-   * Pushed in for the same reason the decoration is: a Pane asks nobody
-   * anything. PaneManager reads the chain — the workspace the tab is in, and
-   * the lineage depth its parents give it — and hands the answer down. Both
-   * are projections of what the backend stores; neither is decided here or
-   * remembered anywhere else.
-   */
-  setStripPlacement(placement: { groupKey: string; depth: number }): void {
-    if (this._disposed) return
-    if (placement.groupKey === this._groupKey && placement.depth === this._depth) return
-    this._groupKey = placement.groupKey
-    this._depth = placement.depth
+  /** The group is the backend workspace of this tab. */
+  setStripGroup(groupKey: string): void {
+    if (this._disposed || groupKey === this._groupKey) return
+    this._groupKey = groupKey
     this.onDisplayChange?.()
   }
 
   get groupKey(): string {
     return this._groupKey
-  }
-
-  get depth(): number {
-    return this._depth
   }
 
   get colour(): string | null {
@@ -995,7 +979,6 @@ export class PaneManager {
    *  learnt, and none of them is opened. */
   private adopting = true
   private readonly bar: HTMLElement
-  private readonly verticalHost: HTMLElement
   /** MRU stack: most-recently-activated pane ids. */
   private readonly recentPaneIds: number[] = []
   /**
@@ -1114,7 +1097,6 @@ export class PaneManager {
 
   constructor(
     bar: HTMLElement,
-    verticalHost: HTMLElement,
     panes: HTMLElement,
     client: WSClient,
     clipboard: ClipboardAccess,
@@ -1133,7 +1115,6 @@ export class PaneManager {
     this.profileClient = profileClient
     this.tabStrip = tabStrip
     this.bar = bar
-    this.verticalHost = verticalHost
     this.layout = layout
     this.uiState = uiState
 
@@ -1262,11 +1243,6 @@ export class PaneManager {
     window.addEventListener('keydown', this.onKeydown, true)
   }
 
-  /** Return the mount host for the given strip based on orientation. */
-  private hostFor(strip: TabStrip): HTMLElement {
-    return strip.orientation === 'vertical' ? this.verticalHost : this.bar
-  }
-
   /**
    * THE WINDOW IS GOING AWAY — stop everything this manager still holds.
    *
@@ -1374,7 +1350,7 @@ export class PaneManager {
    * like one.
    */
   private async boot(initialPanel?: TabPanel): Promise<void> {
-    this.tabStrip.mount(this.hostFor(this.tabStrip))
+    this.tabStrip.mount(this.bar)
     // THE WINDOW CAN GO AWAY WHILE THIS IS STILL ASKING. Every `await` below
     // is a round trip, and the manager may be disposed inside it — the
     // composition root tears the window down on a reload, and a test disposes
@@ -2600,75 +2576,6 @@ export class PaneManager {
     return pane
   }
 
-  /** Swap the TabStrip at runtime without restarting.  Transfers all
-   *  existing tabs to the new strip, wires intents, and preserves the
-   *  active-tab state.  The old strip's DOM is removed. */
-  replaceStrip(newStrip: TabStrip): void {
-    // Detach the old strip: clear intents so late callbacks are no-ops.
-    const old = this.tabStrip
-    old.onActivate = null
-    old.onClose = null
-    old.onNewPane = null
-    old.onReorder = null
-    old.onRename = null
-    old.onRecolour = null
-    old.onPin = null
-    old.onDuplicate = null
-    old.onSwitchWorkspace = null
-    old.onNewWorkspace = null
-    old.onOpenOverview = null
-    old.workspaceMenuRows = null
-    old.onCloseWorkspace = null
-
-    // Determine the old and new mount hosts based on orientation.
-    // This handles both horizontal→vertical and vertical→horizontal transitions.
-    const oldHost = this.hostFor(old)
-    const newHost = this.hostFor(newStrip)
-    // and let the old Solid root go. Clearing the host below removes what it
-    // drew; without disposing the root, the old strip stays subscribed to
-    // signals nothing will read, holding its observers and its release timer.
-    old.unmount()
-
-    // Clear the old host and strip everything setupContainer put on it.
-    // The class matters for layout: when switching vertical→horizontal,
-    // #vertical-tabstrip must not keep .tabstrip-vertical or it leaves a 240px
-    // empty column. The ARIA attributes matter for the accessibility tree:
-    // an emptied host that keeps role="tablist" is a second, empty tablist
-    // sitting beside the real one, which is worse than no tablist at all.
-    while (oldHost.firstChild) {
-      oldHost.removeChild(oldHost.firstChild)
-    }
-    oldHost.classList.remove('tabstrip-vertical')
-    oldHost.removeAttribute('role')
-    oldHost.removeAttribute('aria-label')
-    oldHost.removeAttribute('aria-orientation')
-
-    // Mount the new strip on the correct host.
-    newStrip.mount(newHost)
-
-    // Transfer every existing pane into the new strip.
-    for (const pane of this.panes) {
-      newStrip.addPane(pane, !this.pendingDuplicateRows.has(pane.wireId))
-    }
-
-    // Wire new strip intents.
-    this.wireStrip(newStrip)
-
-    // Restore active-pane state.
-    if (this.activePane) {
-      newStrip.setActive(this.activePane.id)
-    }
-
-    this.tabStrip = newStrip
-    // The two strips draw DIFFERENT SETS: the vertical one shows every
-    // workspace as a tree, the horizontal one the current workspace behind a
-    // chip. So the new strip is given the chain's answer for its own
-    // orientation rather than inheriting the old one's rows — which is also
-    // what puts the headings and the chip up, since neither transferred with
-    // the panes.
-    if (this.layoutAvailable) this.syncStripOrder()
-  }
-
   private wireStrip(strip: TabStrip): void {
     strip.onActivate = (id) => {
       const pane = this.panes.find((t) => t.id === id)
@@ -2693,12 +2600,6 @@ export class PaneManager {
     // PaneManager supplies the port and never holds the surface (nocx-edhcu).
     strip.onOpenOverview = () => this.onOpenOverview?.()
     strip.workspaceMenuRows = (workspaceId) => this.workspaceMenuRows(workspaceId)
-    // The heading's close mark and the menu's "Close workspace" row are one
-    // action with one owner — neither the strip nor the menu decides what
-    // happens to the panes inside.
-    strip.onCloseWorkspace = (workspaceId) => void this.closeWorkspaceById(workspaceId)
-    strip.onMoveWorkspace = (movedId, targetId, before) =>
-      void this.moveWorkspaceBeside(movedId, targetId, before)
   }
 
   // ── decoration: asked for here, decided by the backend ────────────────
@@ -2794,39 +2695,6 @@ export class PaneManager {
         'Could not colour the workspace',
       )
     }
-  }
-
-  /**
-   * Put one workspace beside another — the heading drag.
-   *
-   * The WHOLE order is computed here and sent whole, exactly as the menu's
-   * Move up / Move down do: the wire takes a permutation and refuses anything
-   * else, so "next to that one" has to become a list before it leaves. Both
-   * gestures therefore end in the same call, and cannot come to disagree
-   * about what the order is.
-   *
-   * The default is not in the set — it is not a member of the arrangement
-   * (§4.2) and the store keeps it at position 0.
-   */
-  private async moveWorkspaceBeside(
-    movedId: string,
-    targetId: string,
-    before: boolean,
-  ): Promise<void> {
-    const defaultId = this.layout.defaultWorkspaceId()
-    const ids = this.layout
-      .workspaces()
-      .map((w) => w.id)
-      .filter((id) => id !== defaultId)
-    if (movedId === defaultId || targetId === defaultId) return
-    const from = ids.indexOf(movedId)
-    const to = ids.indexOf(targetId)
-    if (from === -1 || to === -1) return
-    const next = [...ids]
-    next.splice(from, 1)
-    next.splice(insertionIndex(from, to, before), 0, movedId)
-    if (next.every((id, i) => id === ids[i])) return
-    await this.reorderWorkspaces(next)
   }
 
   private async reorderWorkspaces(ids: readonly string[]): Promise<void> {
@@ -4292,8 +4160,8 @@ export class PaneManager {
   private syncStripOrder(): void {
     const chain = this.chainOrder()
     const fromChain: Pane[] = []
-    for (const { pane, groupKey, depth } of chain) {
-      pane.setStripPlacement({ groupKey, depth })
+    for (const { pane, groupKey } of chain) {
+      pane.setStripGroup(groupKey)
       fromChain.push(pane)
     }
     // A pane the chain does not hold yet carries no placement at all: no
@@ -4301,7 +4169,7 @@ export class PaneManager {
     // nothing in the backend has an opinion about where it sits.
     const fromChainSet = new Set(fromChain)
     for (const pane of this.panes) {
-      if (!fromChainSet.has(pane)) pane.setStripPlacement({ groupKey: '', depth: 0 })
+      if (!fromChainSet.has(pane)) pane.setStripGroup('')
       // AND WHETHER THERE IS ANYTHING TO COPY (nocx-ouru5.1.4): a pane the
       // chain holds has a directory, a connection and a row the backend can
       // seat a copy beside; a surface the window draws without storing it has
@@ -4347,55 +4215,25 @@ export class PaneManager {
     this.tabStrip.reorder(this.stripRows())
   }
 
-  /**
-   * The chain's panes, in the order and the placement the chain implies —
-   * workspace by workspace, and a lineage child under its parent
-   * (layout/strip-tree.ts).
-   *
-   * ONE ORDER FOR BOTH ORIENTATIONS, deliberately. What differs between the
-   * two strips is which of these rows is DRAWN (see stripRows), never where a
-   * row sits relative to another: a tab that moves when you change the strip's
-   * placement setting is a tab whose position two things decide.
-   *
-   * The depth is the vertical strip's alone — the tree stays there (§4.3) —
-   * so the horizontal strip's rows are flat.
-   */
-  private chainOrder(): Array<{ pane: Pane; groupKey: string; depth: number }> {
+  /** Backend panes in workspace and lineage order. */
+  private chainOrder(): Array<{ pane: Pane; groupKey: string }> {
     if (!this.layoutAvailable) return []
-    const flat = this.tabStrip.orientation === 'horizontal'
-    const rows: Array<{ pane: Pane; groupKey: string; depth: number }> = []
+    const rows: Array<{ pane: Pane; groupKey: string }> = []
     const seen = new Set<Pane>()
     for (const workspace of this.workspaceRows()) {
-      for (const { tab, depth } of lineageOrder(this.layout.tabsOfWorkspace(workspace.id))) {
+      for (const { tab } of lineageOrder(this.layout.tabsOfWorkspace(workspace.id))) {
         for (const row of this.layout.panesOf(tab.id)) {
           const chrome = this.panes.find((p) => p.wireId === row.id)
           if (!chrome || seen.has(chrome)) continue
           seen.add(chrome)
-          rows.push({ pane: chrome, groupKey: workspace.id, depth: flat ? 0 : depth })
+          rows.push({ pane: chrome, groupKey: workspace.id })
         }
       }
     }
     return rows
   }
 
-  /**
-   * THE ROWS THE STRIP DRAWS, in the order it draws them.
-   *
-   * BOTH ORIENTATIONS NOW GET EVERY ROW, and that is the rework. §4.3 had the
-   * horizontal strip draw the current workspace alone, on the argument that
-   * the row would otherwise grow with every tab in the application. The
-   * argument was right about the row and wrong about the remedy: filtering
-   * made the other workspaces *unreachable except through a menu*, which is
-   * the pair of complaints this change answers. Folding does the same work
-   * without the cost — a workspace nobody is looking at collapses to its
-   * pill, so the row grows by ONE ELEMENT per workspace instead of by every
-   * tab, and the workspace is still on screen and one click away.
-   *
-   * Which rows are folded is the STRIP's business, not this method's: it is a
-   * question about what is on screen, it changes without the chain changing,
-   * and the strip is the only thing that knows its own orientation at paint
-   * time. This says what exists; `setExpandedGroup` says what is unfolded.
-   */
+  /** Pending duplicates are drawn once their backend layout mutation settles. */
   private stripRows(): Pane[] {
     return this.panes.filter((pane) => !this.pendingDuplicateRows.has(pane.wireId))
   }

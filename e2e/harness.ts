@@ -187,6 +187,14 @@ export async function openHelperPaneAfterServing(page: Page, profileName: string
   await promptReady(page)
 }
 
+/** Run a command by its visible palette label. */
+export async function runPaletteCommand(page: Page, label: string): Promise<void> {
+  await page.keyboard.press('ControlOrMeta+k')
+  const search = page.locator('.quick-connect__search input')
+  await search.fill(label)
+  await page.getByRole('option', { name: `${label} Command`, exact: true }).click()
+}
+
 /** Open a workspace tool from its button or the responsive overflow. */
 export async function openContextTool(page: Page, name: string | RegExp): Promise<void> {
   const toolbar = page.getByRole('toolbar', { name: 'Workspace context and tools' })
@@ -711,6 +719,11 @@ async function resetStand(): Promise<void> {
     if (settings.values['ui.language'] !== 'en') {
       await wire.call('settings.reset', { key: 'ui.language' })
     }
+    // Pet specs opt in on the backend. The next test starts at the default
+    // even if the previous renderer closed before it could opt out.
+    if (settings.values['pets.enabled'] === true) {
+      await wire.call('settings.reset', { key: 'pets.enabled' })
+    }
 
     const layout = (await wire.call('layout.read', {})) as { panes: { id: string }[] }
     for (const pane of layout.panes) {
@@ -998,6 +1011,16 @@ export interface DisposableRoot {
 export interface BackendEndpoint {
   port: number
   token: string
+}
+
+/** Opt in to the animal in a fixture that verifies pet behaviour. */
+export async function enablePets(endpoint: BackendEndpoint): Promise<void> {
+  const wire = await openControlPlane(endpoint.port, endpoint.token)
+  try {
+    await wire.call('settings.set', { key: 'pets.enabled', value: true })
+  } finally {
+    wire.close()
+  }
 }
 
 /** End an unattached shell without deleting its pane from the saved layout. */

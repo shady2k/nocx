@@ -6,10 +6,11 @@
    default theme (tokyo-night.css) carries an unscoped block. */
 :root[data-theme='light'] {
   /* ── UI colour tokens (§2.1) ─────────────────────────────────────── */
-  --color-canvas: #e6e8ed;
+  --color-canvas: #e3e6eb;
 
-  --color-chrome: #d6dae1;
-  --color-chrome-rail: #dee1e7;
+  --color-chrome: #d3d7de;
+  --color-panels-menu: #e3e6eb;
+  --color-chrome-rail: #d3d7de;
   /* The terminal screen's own chrome band (pane context strip, running
      process footer — mockup decision 2026-09-15 §1.9, §3), same role as
      tokyo-night.css's terminal-chrome comment explains in full. Light's
@@ -25,7 +26,7 @@
      so it reads as a control in every theme, dark or light. */
   --color-control-fill: #e2e5ec;
   --color-surface-sunken: #e4e7ec;
-  --color-tab-active: #ffffff;
+  --color-tab-active: #e3e6eb;
   --color-surface: #ffffff;
   --color-surface-hover: #f0f0f0;
   --color-surface-raised: #f0f2f6;
@@ -36,7 +37,7 @@
      theme that the catalogue contrast gate found failing. #585f6e clears it at
      4.57:1, which is the same margin tokyo-night already had at its own tightest
      pair (nocx-7o42). */
-  --color-text-dim: #585f6e;
+  --color-text-dim: #565d6c;
   --color-border: #737987;
   /* Hairline between regions — rail, tab bar, panel edges. Split from
      --color-border because the two answer different questions: a control

@@ -44,7 +44,7 @@ export interface UIStatePatch {
  *  defaults; the Go side is authoritative and overwrites these the moment it
  *  replies. */
 const DEFAULT_UI_STATE: UIState = {
-  sidebar: { width: 240 },
+  sidebar: { width: 304 },
   activeTab: '',
   rail: { items: [] },
 }

@@ -2,12 +2,12 @@ import type { Page } from '@playwright/test'
 import { appReadyForInput, test, expect, settingsReady, openControlPlane } from './harness'
 import { readStand } from './stand'
 
-const placementNav = '.ui-grouped-nav__item[data-item="Interface"] button'
-const placementSelect = '.ui-settings-row[data-key="tab.placement"] select'
-const placementMarker = '.ui-settings-row[data-key="tab.placement"] .ui-settings-modified-dot'
+const themeNav = '.ui-grouped-nav__item[data-item="Interface"] button'
+const themeSelect = '.ui-settings-row[data-key="ui.theme"] select'
+const themeMarker = '.ui-settings-row[data-key="ui.theme"] .ui-settings-modified-dot'
 
 /**
- * Puts tab.placement at `value` and returns only once the BACKEND has accepted
+ * Puts ui.theme at `value` and returns only once the BACKEND has accepted
  * the write (nocx-9ox05). The select shows the new value the instant it is
  * chosen; the write behind it holds the config gate until it commits, and
  * backup.create, backup.preview and backup.restore all wait on that gate for
@@ -15,23 +15,23 @@ const placementMarker = '.ui-settings-row[data-key="tab.placement"] .ui-settings
  * preview came back "Control plane busy", and the spec was reading a state
  * the product had not reached. The row's modified marker is set from the
  * accepted outcome, after the response, so it is the observable the next
- * step depends on: present for vertical, absent for the default horizontal.
+ * step depends on: present for light, absent for the default graphite.
  *
  * A write of the value already held is skipped rather than issued, because
  * the marker could not tell that write landing from it not having landed —
  * and the shared stand may well start where this spec left it.
  */
-async function setPlacement(page: Page, value: 'vertical' | 'horizontal'): Promise<void> {
-  await page.locator(placementNav).click()
-  await expect(page.locator(placementSelect)).toBeVisible({ timeout: 5000 })
-  if ((await page.locator(placementSelect).inputValue()) !== value) {
-    await page.selectOption(placementSelect, value)
+async function setTheme(page: Page, value: 'light' | 'graphite'): Promise<void> {
+  await page.locator(themeNav).click()
+  await expect(page.locator(themeSelect)).toBeVisible({ timeout: 5000 })
+  if ((await page.locator(themeSelect).inputValue()) !== value) {
+    await page.selectOption(themeSelect, value)
   }
-  await expect(page.locator(placementSelect)).toHaveValue(value)
-  if (value === 'vertical') {
-    await expect(page.locator(placementMarker)).toHaveAttribute('data-modified', 'true')
+  await expect(page.locator(themeSelect)).toHaveValue(value)
+  if (value === 'light') {
+    await expect(page.locator(themeMarker)).toHaveAttribute('data-modified', 'true')
   } else {
-    await expect(page.locator(placementMarker)).not.toHaveAttribute('data-modified')
+    await expect(page.locator(themeMarker)).not.toHaveAttribute('data-modified')
   }
 }
 
@@ -42,13 +42,13 @@ async function setPlacement(page: Page, value: 'vertical' | 'horizontal'): Promi
  */
 test.describe('Backup & Restore', () => {
   test.afterEach(async () => {
-    // The stand is shared across specs. Restore the declared tab-placement
+    // The stand is shared across specs. Restore the declared theme
     // default through the backend even when the page assertion failed or the
     // Settings view is no longer mounted.
     const stand = readStand()
     const wire = await openControlPlane(stand.port, stand.token)
     try {
-      await wire.call('settings.set', { key: 'tab.placement', value: 'horizontal' })
+      await wire.call('settings.set', { key: 'ui.theme', value: 'graphite' })
     } finally {
       wire.close()
     }
@@ -66,7 +66,7 @@ test.describe('Backup & Restore', () => {
     await settingsReady(page)
 
     // Change a reachable persisted setting so restore has an observable effect.
-    await setPlacement(page, 'vertical')
+    await setTheme(page, 'light')
 
     // Navigate to Backup & Restore and create a backup.
     await page.locator('.ui-grouped-nav__item[data-item="backup"] button').click()
@@ -79,7 +79,7 @@ test.describe('Backup & Restore', () => {
     await download.saveAs(backupPath)
 
     // Mutate the setting after creation so restore must move it back.
-    await setPlacement(page, 'horizontal')
+    await setTheme(page, 'graphite')
 
     // Go back to Backup & Restore, load the backup file and preview.
     await page.locator('.ui-grouped-nav__item[data-item="backup"] button').click()
@@ -108,8 +108,8 @@ test.describe('Backup & Restore', () => {
     await expect(page.getByText('Restore complete (merge).')).toBeVisible({ timeout: 10_000 })
 
     // The restored setting is visible again through the ordinary Settings seam.
-    await page.locator(placementNav).click()
-    await expect(page.locator(placementSelect)).toBeVisible({ timeout: 5000 })
-    await expect(page.locator(placementSelect)).toHaveValue('vertical')
+    await page.locator(themeNav).click()
+    await expect(page.locator(themeSelect)).toBeVisible({ timeout: 5000 })
+    await expect(page.locator(themeSelect)).toHaveValue('light')
   })
 })

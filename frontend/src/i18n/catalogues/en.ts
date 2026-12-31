@@ -72,11 +72,6 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
     'Stable checks the signed manifest of the latest release. Nightly checks the nightly channel — a build made from main every night it moved, not tried by anyone before you. Switching back to stable never downgrades: you wait for the next stable release or install it by hand.',
   'settings.update.channel.option.stable': 'Stable',
   'settings.update.channel.option.nightly': 'Nightly',
-  'settings.tab.placement.label': 'Tab placement',
-  'settings.tab.placement.description':
-    'Horizontal displays tabs across the top of the window, as in a traditional terminal. Vertical lists tabs on the side, as in an IDE.',
-  'settings.tab.placement.option.horizontal': 'Horizontal',
-  'settings.tab.placement.option.vertical': 'Vertical',
   'settings.ssh.reconnect.label': 'When an SSH connection is lost',
   'settings.ssh.reconnect.description':
     'Automatically opens a new shell at the same endpoint by itself, retrying with a backoff that caps at fifteen seconds. Ask offers a button on the tab instead. Never leaves the tab alone with the button. In every case the button is still there, the tab stays open with everything it printed, and the shell that comes back is a NEW one — anything the old shell was running may still be going on the host.',
@@ -3002,6 +2997,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'shell.commands': 'Commands',
   'shell.commands.shortcut': 'Commands ⌘K',
   'shell.panels': 'Panels',
+  'shell.panels.session': 'Session',
   'tabs.more.aria': 'More',
   'tabs.showAll.aria': 'Show all workspaces',
   'tabs.filter.placeholder': 'Filter tabs…',

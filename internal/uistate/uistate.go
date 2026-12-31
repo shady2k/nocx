@@ -206,7 +206,7 @@ const (
 // the panel plus the activity bar would own more than half of a 1280px window.
 // Move the numbers in both places.
 const (
-	DefaultSidebarWidth = 240
+	DefaultSidebarWidth = 304
 	MinSidebarWidth     = 200
 	MaxSidebarWidth     = 640
 )

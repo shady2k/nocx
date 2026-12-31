@@ -1,30 +1,4 @@
-import { appReadyForInput, test, expect, promptReady, settingsReady, type Page } from './harness'
-
-// ── Placement helpers (shared with tabs.spec.ts conventions) ─────────────
-
-const PLACEMENT_ROW = '.ui-settings-row[data-key="tab.placement"]'
-const PLACEMENT_SELECT = `${PLACEMENT_ROW} select`
-
-async function switchPlacement(page: Page, value: 'horizontal' | 'vertical'): Promise<void> {
-  await page.keyboard.press('Meta+,')
-  // Settings mounts on "Loading settings…" and draws its rail only once the
-  // describe and the snapshot have arrived; settingsReady is that signal. Then
-  // Settings opens on its FIRST section, so a row in any other section is in
-  // the DOM and hidden, and navigating is what makes it visible
-  // (nocx-atpw5.1.7).
-  await settingsReady(page)
-  await page.locator('.ui-grouped-nav__item[data-item="Interface"] button').click()
-  await expect(page.locator(PLACEMENT_SELECT)).toBeVisible()
-  await page.selectOption(PLACEMENT_SELECT, value)
-  await page.keyboard.press('Meta+w')
-  if (value === 'vertical') {
-    await expect(page.locator('#vertical-tabstrip')).toHaveClass(/tabstrip-vertical/, {
-      timeout: 5000,
-    })
-  } else {
-    await expect(page.locator('#tabbar')).toHaveClass(/tabbar/, { timeout: 5000 })
-  }
-}
+import { appReadyForInput, test, expect, promptReady, type Page } from './harness'
 
 /**
  * Wait until a freshly opened tab has finished taking focus for itself.
@@ -164,8 +138,6 @@ test.describe('focus survives tab reorder', () => {
       timeout: 10_000,
     })
     await appReadyForInput(page)
-    // Reset to horizontal so persisted state does not contaminate.
-    await switchPlacement(page, 'horizontal')
   })
 
   test('horizontal orientation: focus survives drag reorder', async ({ page }) => {
@@ -175,22 +147,5 @@ test.describe('focus survives tab reorder', () => {
     await settleNewPane(page)
 
     await assertFocusSurvivesReorder(page)
-  })
-
-  test('vertical orientation: focus survives drag reorder', async ({ page }) => {
-    // Switch to vertical placement (the strip remounts into #vertical-tabstrip).
-    await switchPlacement(page, 'vertical')
-
-    // Add a second tab in the vertical strip.
-    await page.locator('[aria-label="New tab"]').click()
-    await expect(page.locator('.nocx-tab')).toHaveCount(2)
-    await settleNewPane(page)
-
-    await assertFocusSurvivesReorder(page)
-  })
-
-  test.afterEach(async ({ page }) => {
-    // Reset so persisted state does not affect other test files.
-    await switchPlacement(page, 'horizontal')
   })
 })

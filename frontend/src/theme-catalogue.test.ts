@@ -171,6 +171,7 @@ const BACKGROUND_TOKENS = [
   '--color-surface',
   '--color-surface-sunken',
   '--color-surface-raised',
+  '--color-panels-menu',
   '--color-tab-active',
   '--color-surface-hover',
   // The terminal screen's own chrome band (PaneContext, ProcessBar — mockup

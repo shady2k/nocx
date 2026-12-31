@@ -144,18 +144,13 @@ summary:focus-visible,
   box-shadow: 0 0 0 2px var(--color-accent);
 }
 
-/* ── Shell geometry (§2.5) — #workspace, #vertical-tabstrip ────────── */
+/* ── Shell geometry (§2.5) — #workspace ────────── */
 
 #workspace {
   display: flex;
   flex-direction: row;
   flex: 1 1 auto;
   min-height: 0;
-}
-
-#vertical-tabstrip {
-  display: flex;
-  flex: 0 0 auto;
 }
 
 /* ══════════════════════════════════════════════════════════════════════

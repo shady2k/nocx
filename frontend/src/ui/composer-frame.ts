@@ -1,4 +1,5 @@
 import { createBadge } from './badge-element'
+import { ChevronRightIcon, iconElement } from './icons'
 import { targetTierBadgeTone, type TargetLabel } from './target-label'
 
 // Passive kit card: context, open input row and keyboard hints.
@@ -60,6 +61,9 @@ export function createComposerFrame(
 
   const editor = document.createElement('div')
   editor.className = 'ui-composer-frame__editor'
+  const promptMark = iconElement(ChevronRightIcon)
+  promptMark.classList.add('ui-composer-frame__prompt-mark')
+  editor.append(promptMark)
 
   const submit = document.createElement('div')
   submit.className = 'ui-composer-frame__submit'
@@ -116,7 +120,7 @@ export function createComposerFrame(
         })
         targetEl.classList.add('ui-composer-frame__target')
         targetEl.dataset.composerTarget = ''
-        field.insertBefore(targetEl, submit)
+        field.insertBefore(targetEl, field.querySelector('.ui-mode-indicator') ?? submit)
       } else {
         targetEl.dataset.tone = tone
         targetEl.textContent = label.text

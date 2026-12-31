@@ -37,7 +37,7 @@ async function leftWithin(
 test('an idle tab strip reserves no slot for an update offer', async ({ page }) => {
   await page.goto('/')
   const trail = page.locator('#tabbar .tabstrip-trail')
-  await expect(trail.getByRole('button', { name: 'Settings', exact: true })).toBeVisible()
+  await expect(trail.getByRole('button', { name: /^Commands/ })).toBeVisible()
   await expect(trail.getByRole('button', { name: 'Update available' })).toHaveCount(0)
   await expect(page.locator('#tabbar .update-notice')).toHaveCount(0)
 })

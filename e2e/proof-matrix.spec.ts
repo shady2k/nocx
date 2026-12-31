@@ -62,24 +62,24 @@ test.beforeEach(async ({ page }) => {
 test.describe('1. Focus matrix', () => {
   test.describe('Button', () => {
     test('shows focus ring on keyboard focus, not on pointer activation', async ({ page }) => {
-      const gear = page.getByRole('button', { name: 'Settings', exact: true })
-      await expect(gear).toBeVisible()
-      await gear.focus()
+      const commands = page.getByRole('button', { name: /^Commands/ })
+      await expect(commands).toBeVisible()
+      await commands.focus()
       await page.keyboard.press('Shift+Tab')
       await page.keyboard.press('Tab')
 
       // Assert the ring is present on keyboard focus.
-      await expect(gear).toBeFocused()
-      const kbdShadow = await gear.evaluate((el) => getComputedStyle(el).boxShadow)
+      await expect(commands).toBeFocused()
+      const kbdShadow = await commands.evaluate((el) => getComputedStyle(el).boxShadow)
       expect(kbdShadow).not.toBe('none')
       expect(kbdShadow).toContain('rgb')
 
       // Move focus off and activate with pointer
       await page.locator('[aria-label="New tab"]').focus()
-      await expect(gear).not.toBeFocused()
+      await expect(commands).not.toBeFocused()
 
-      await gear.click()
-      const ptrShadow = await gear.evaluate((el) => getComputedStyle(el).boxShadow)
+      await commands.click()
+      const ptrShadow = await commands.evaluate((el) => getComputedStyle(el).boxShadow)
       expect(ptrShadow).toBe('none')
     })
   })
@@ -752,7 +752,7 @@ test.describe('6. Page duties', () => {
       await terminalNav.click()
 
       // The first setting in the Interface section should be visible
-      await expect(page.locator('#st-setting-tab\\.placement')).toBeVisible()
+      await expect(getSettingRow(page, 'ui.theme')).toBeVisible()
 
       // Focus should not be lost after nav click
       const anyFocused = await page.evaluate(() => {

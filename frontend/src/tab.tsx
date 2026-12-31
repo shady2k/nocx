@@ -1,9 +1,9 @@
 import { Show } from 'solid-js'
 import { IconButton } from './ui/icon-button'
 import { TAB_DRAG_TYPE } from './layout/strip-drag'
-import { ChevronDownIcon, CloseIcon, PinIcon, PlusIcon, ServerIcon } from './ui/icons'
+import { CloseIcon, PinIcon, PlusIcon, ServerIcon } from './ui/icons'
 import type { PaneActivity, PaneActivitySource } from './pane-observation'
-import { t, tPlural } from './i18n/locale-model'
+import { t } from './i18n/locale-model'
 
 /**
  * Tab — a feature component for a terminal tab button.
@@ -51,17 +51,11 @@ export interface TabProps {
   hasActivity: boolean
   /** Tabindex for roving tabindex participation. */
   tabIndex: number
-  /** Orientation of the tab strip — controls subtitle rendering. Defaults to 'horizontal'. */
-  orientation?: 'horizontal' | 'vertical'
   /** When true, the tab row is hidden via CSS (filtering). Defaults to false. */
   hidden?: boolean
   /** The row's second line in vertical placement: the tab's location. Empty when the
    *  title already carries it, in which case no second line is drawn. */
   subtitle?: string
-  /** What is happening in the pane, in one line (`Pane.preview`). The
-   *  vertical row's second line prefers it over the location — see the
-   *  render. */
-  preview?: string
   /** When true, the tab offers a save action (alias adoption). */
   adoptable?: boolean
   /** Triggered when the user clicks the save action. */
@@ -106,33 +100,6 @@ export interface TabProps {
    *  keeping (layout/strip-order.ts); this only draws the mark that says why
    *  a tab is where it is. */
   pinned?: boolean
-  /** How far in the row is drawn: 0 for a top-level row, +1 per LINEAGE
-   *  generation (nocx-isoph.5, layout/strip-tree.ts). Indentation is driven
-   *  by the number and never by nested DOM — the same technique the kit's
-   *  TreeRow uses — so a row is one row at any depth: it keeps its drag, its
-   *  keyboard place and its close. The vertical strip is where the tree is
-   *  drawn (§4.3); the horizontal one passes 0 and the attribute is absent.
-   *
-   *  It is provenance and nothing else. A child is drawn under its parent and
-   *  no authority follows from that (ADR-0020 §5). */
-  depth?: number
-  /**
-   * HOW MANY CHILD AGENTS the pane's agent has spawned (nocx-o1v0h). Zero —
-   * the normal case — draws no disclosure at all, so a strip of ordinary
-   * panes is exactly what it was.
-   *
-   * The strip draws the children as rows of their own under this one; this
-   * row carries only the control that folds them and the count that says what
-   * was folded. A count is the smallest honest thing a collapsed row can say,
-   * and saying nothing is how a person stops noticing there are children.
-   */
-  childCount?: number
-  /** Whether those rows are currently drawn. EXPANDED IS THE DEFAULT and the
-   *  strip owns the state: a spawned child is work in flight, and a
-   *  disclosure that hides work in flight by default is one nobody opens. */
-  childrenExpanded?: boolean
-  /** Fold or unfold them. The row raises the intent and decides nothing. */
-  onToggleChildren?: () => void
   /** Called when the tab is right-clicked, with the viewport coordinates the
    *  menu should open at. The strip owns the menu; a tab knows only that it
    *  was asked for one. */
@@ -186,21 +153,6 @@ export function Tab(props: TabProps) {
       // adoptable tab carries two controls in its trailing edge, and the
       // label gives up the second slot only where there is one.
       data-adoptable={props.adoptable === true ? '' : undefined}
-      data-depth={(props.depth ?? 0) > 0 ? String(props.depth) : undefined}
-      // The kit's disclosure vocabulary, borrowed rather than reinvented:
-      // TreeRow, RecordRow and Section all say expanded | collapsed | leaf,
-      // and the chevron's rotation is the same rule in all four. A row with
-      // no children is a leaf and draws no control.
-      data-disclosure={
-        (props.childCount ?? 0) === 0
-          ? 'leaf'
-          : props.childrenExpanded === false
-            ? 'collapsed'
-            : 'expanded'
-      }
-      // Kept in BOTH orientations. The vertical row shows the same text as a
-      // subtitle, but that line ellipses — so dropping the native tooltip there
-      // took away the only way to read a long path in full.
       title={props.tooltip}
       draggable={true}
       tabIndex={props.tabIndex}
@@ -255,10 +207,7 @@ export function Tab(props: TabProps) {
         // drag crosses the midline without leaving the element, and a stale
         // answer would draw the line on the wrong edge.
         const rect = row.getBoundingClientRect()
-        const before =
-          props.orientation === 'vertical'
-            ? e.clientY < rect.top + rect.height / 2
-            : e.clientX < rect.left + rect.width / 2
+        const before = e.clientX < rect.left + rect.width / 2
         row.dataset.dropEdge = before ? 'before' : 'after'
       }}
       onDragLeave={(e: DragEvent) => {
@@ -290,30 +239,6 @@ export function Tab(props: TabProps) {
               so it is reachable and operable with Enter and Space without
               this row inventing key handling — the same thing TreeRow's
               disclosure and Section's are. */}
-          <Show when={(props.childCount ?? 0) > 0}>
-            <IconButton
-              size="sm"
-              square
-              ariaLabel={
-                props.childrenExpanded === false
-                  ? tPlural('app.subagents.show', props.childCount ?? 0, 'Show {count} subagents')
-                  : tPlural('app.subagents.hide', props.childCount ?? 0, 'Hide {count} subagents')
-              }
-              onClick={(e: MouseEvent) => {
-                e.stopPropagation()
-                props.onToggleChildren?.()
-              }}
-            >
-              {/* The icon is wrapped in a span THIS component owns, because
-                  the chevron turns and the kit's control must not be
-                  repainted or rotated from outside. Same division as
-                  RecordRow's: the button keeps its square hit area, the
-                  wrapper does the turning. */}
-              <span class="nocx-tab-disclosure-icon">
-                <ChevronDownIcon />
-              </span>
-            </IconButton>
-          </Show>
           <span class="nocx-tab-status" />
           {/* Why this tab is at the head of the strip. Without the mark the
               pinning is invisible until the strip is long enough for the
@@ -349,33 +274,9 @@ export function Tab(props: TabProps) {
             />
           </Show>
           <span class="nocx-tab-title">{props.title}</span>
-          {/* WHAT WAS FOLDED AWAY. It appears only while the rows are hidden:
-              with them on screen the count is the thing a person can already
-              see, and a badge that repeats what is visible is noise. */}
-          <Show when={(props.childCount ?? 0) > 0 && props.childrenExpanded === false}>
-            <span class="nocx-tab-childcount">{`+${props.childCount}`}</span>
-          </Show>
         </span>
-        {/* ONE SECOND LINE, AND WHAT IT SAYS. The row has room for exactly
-            one line under the title, and two facts want it: WHERE the pane is
-            (the location, when the title is a program's name rather than a
-            path) and WHAT IT IS DOING — the same sentence the overview's card
-            prints for the same pane.
-
-            What it is doing wins when there is one. A rail of tabs is read to
-            find the one that needs you, and `go test ./… · exit 1` answers
-            that where a host and a directory do not; the location falls back
-            in for a pane with nothing to report, which is when it is the only
-            thing there is to say. */}
-        <Show
-          when={
-            props.orientation === 'vertical' &&
-            ((props.preview ?? '') !== '' || (props.subtitle ?? '') !== '')
-          }
-        >
-          <span class="nocx-tab-subtitle">
-            {(props.preview ?? '') !== '' ? props.preview : props.subtitle}
-          </span>
+        <Show when={(props.subtitle ?? '') !== ''}>
+          <span class="nocx-tab-subtitle">{props.subtitle}</span>
         </Show>
       </span>
       <Show when={props.adoptable === true}>

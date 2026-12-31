@@ -94,31 +94,33 @@ export function CatalogSidebar(props: CatalogSidebarProps) {
                       <div class="catalog-sidebar__row">
                         <Button
                           variant="ghost"
-                          size="sm"
-                          truncate
+                          size="md"
+                          leadingIcon
                           onClick={() => props.onOpenProfile(profile)}
                           title={`${profile.options.user}@${profile.options.host}`}
                         >
                           <ServerIcon />
                           <span class="catalog-sidebar__item-label">{label()}</span>
                         </Button>
-                        <IconButton
-                          size="sm"
-                          selected={isFav()}
-                          ariaLabel={
-                            isFav()
-                              ? t('catalog.unfavorite', 'Remove from favorites')
-                              : t('catalog.favorite', 'Add to favorites')
-                          }
-                          title={
-                            isFav()
-                              ? t('catalog.unfavorite', 'Remove from favorites')
-                              : t('catalog.favorite', 'Add to favorites')
-                          }
-                          onClick={() => props.layout.toggleFavorite(profile.id)}
-                        >
-                          <PinIcon />
-                        </IconButton>
+                        <div class="catalog-sidebar__pin" data-pinned={isFav()}>
+                          <IconButton
+                            size="sm"
+                            selected={isFav()}
+                            ariaLabel={
+                              isFav()
+                                ? t('catalog.unfavorite', 'Remove from favorites')
+                                : t('catalog.favorite', 'Add to favorites')
+                            }
+                            title={
+                              isFav()
+                                ? t('catalog.unfavorite', 'Remove from favorites')
+                                : t('catalog.favorite', 'Add to favorites')
+                            }
+                            onClick={() => props.layout.toggleFavorite(profile.id)}
+                          >
+                            <PinIcon />
+                          </IconButton>
+                        </div>
                       </div>
                     )
                   }}
@@ -161,8 +163,8 @@ export function CatalogSidebar(props: CatalogSidebarProps) {
                       <div class="catalog-sidebar__row">
                         <Button
                           variant="ghost"
-                          size="sm"
-                          truncate
+                          size="md"
+                          leadingIcon
                           onClick={() => props.onOpenProfile(profile)}
                           title={`${profile.options.user}@${profile.options.host}`}
                         >

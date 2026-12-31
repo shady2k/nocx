@@ -57,6 +57,7 @@ for (const theme of THEMES) {
     let remoteHome: string | null = null
     let createdProfileId: string | null = null
     let wsInfo: Awaited<ReturnType<typeof resolveBackend>> | null = null
+    let originalTheme: string | null = null
 
     try {
       remoteHome = createShortRemoteHome()
@@ -68,6 +69,7 @@ for (const theme of THEMES) {
       await page.setViewportSize({ width: 1280, height: 800 })
       await page.goto('/')
       await promptReady(page)
+      originalTheme = await page.evaluate(() => document.documentElement.getAttribute('data-theme'))
       await setTheme(page, theme)
 
       wsInfo = await resolveBackend(page)
@@ -198,6 +200,9 @@ for (const theme of THEMES) {
         timeout: 30_000,
       })
     } finally {
+      if (originalTheme) {
+        await setTheme(page, originalTheme).catch(() => undefined)
+      }
       if (wsInfo && createdProfileId) {
         await rpc(page, wsInfo, 'profiles.delete', { id: createdProfileId }).catch(() => undefined)
       }

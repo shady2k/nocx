@@ -1,3 +1,4 @@
+import { openApiFromContext } from './api-workbench'
 /**
  * e2e: a request can be put into a folder — nocx-8aczn.4, the epic's happy
  * path as the check that proves it (AGENTS.md testing rule 2).
@@ -112,7 +113,7 @@ test.describe('a request can be moved into a folder, and stays open', () => {
     await expect(page.locator('.nocx-tab-title').first()).not.toHaveText('', { timeout: 15_000 })
     await appReadyForInput(page)
 
-    await page.locator('.activity-bar button[data-action="api"]').click()
+    await openApiFromContext(page)
     const workbench = page.locator('.api-workbench')
     await expect(workbench).toBeVisible({ timeout: 15_000 })
     await expect(treeRow(page, workbench, PLAYGROUND)).toBeVisible({ timeout: 15_000 })

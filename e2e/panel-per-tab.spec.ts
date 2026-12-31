@@ -40,7 +40,7 @@ const serverBin = () => readStand().server
 const TAB = '.nocx-tab'
 const NEW_TAB = '[aria-label="New tab"]'
 const SIDEBAR = '#sidebar'
-const PORTS_BTN = '.activity-bar button[data-view="ports"]'
+const PORTS_BTN = '.shell-context-bar button:has-text("Ports")'
 const PANEL_TITLE = '.ui-sidebar-view__header h2'
 
 const test = base

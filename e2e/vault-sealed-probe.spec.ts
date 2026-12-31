@@ -1,3 +1,4 @@
+import { openApiFromContext } from './api-workbench'
 /** A sealed vault offers unlock from the API header secret picker. */
 import { expect, type Page } from '@playwright/test'
 import { mkdtempSync } from 'node:fs'
@@ -44,7 +45,8 @@ test('typing a bare @ in a sealed header value shows the unlock offer', async ({
   await ensureAssistantVault(page, endpoint, 'sealed-header-passphrase')
   await page.getByRole('button', { name: 'Lock now', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Lock now', exact: true })).not.toBeVisible()
-  await page.locator('.activity-bar button[data-action="api"]').click()
+  await page.locator('.nocx-tab').first().click()
+  await openApiFromContext(page)
   const workbench = page.locator('.api-workbench')
   await expect(workbench).toBeVisible({ timeout: 15_000 })
   const requestRow = workbench.locator('.api-tree__row').filter({ hasText: 'Zen' })

@@ -1,3 +1,4 @@
+import { openApiFromContext } from './api-workbench'
 /**
  * e2e: a request inherits a folder variable when no environment is selected
  * (nocx-x3cax.5).
@@ -139,7 +140,7 @@ test.describe('a request inherits and sends a folder variable', () => {
     await expect(page.locator('.nocx-tab-title').first()).not.toHaveText('', { timeout: 15_000 })
     await appReadyForInput(page)
 
-    await page.locator('.activity-bar button[data-action="api"]').click()
+    await openApiFromContext(page)
     const workbench = page.locator('.api-workbench')
     await expect(workbench).toBeVisible({ timeout: 15_000 })
 

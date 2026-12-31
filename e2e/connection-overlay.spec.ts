@@ -316,7 +316,7 @@ test.describe('connection overlay survives backend loss', () => {
       },
     )
     try {
-      const indicator = page.locator('[data-update-indicator]')
+      const indicator = page.getByRole('button', { name: 'Update available', exact: true })
       await expect(indicator).toBeVisible()
       await expect(page.locator('.nocx-tab')).toHaveCount(1)
       endpoint = null
@@ -680,7 +680,7 @@ test.describe('connection overlay survives backend loss', () => {
       .toContain('NOCX_SCROLLBACK_DONE')
 
     await expect(page.locator('#sidebar > .ui-sidebar-view')).toHaveCount(1)
-    await expect(page.getByRole('toolbar', { name: 'Activity bar' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Panels', exact: true })).toBeVisible()
     await expect(page.locator('.ui-sidebar-view__header')).toBeVisible()
   })
 

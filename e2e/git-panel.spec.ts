@@ -29,7 +29,7 @@ import { rpc } from './sshd-fixture'
 
 // ── Selectors (read from frontend/src/git/git-panel.tsx — not invented) ──
 
-const VIEW_GIT = 'button[data-view="git"]'
+const VIEW_GIT = '.shell-context-bar button:has-text("Git")'
 const PANEL = '[data-testid="git-panel"]'
 const REFRESH = '[data-testid="git-refresh"]'
 const BRANCH = '[data-testid="git-branch"]'
@@ -597,7 +597,7 @@ test('a filter survives a view switch — the store outlives the panel (design �
     // Away to the Files view, and back: the filter is still there, still
     // applied — the store outlives the panel, the way the commit form and
     // the section collapses do.
-    await page.locator('button[data-view="files"]').click()
+    await page.locator('.shell-context-bar button:has-text("Files")').click()
     await expect(page.locator(VIEW_GIT)).toBeVisible()
     await page.locator(VIEW_GIT).click()
     await expect(filter).toHaveValue('beta')

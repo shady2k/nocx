@@ -10,7 +10,7 @@ import {
   trustAndDecideIntegrationMethod,
 } from './integration-method-decision'
 import { render } from 'solid-js/web'
-import { batch, Show, createEffect, createSignal, untrack } from 'solid-js'
+import { batch, Show, createEffect, createSignal, onCleanup, untrack } from 'solid-js'
 import App from './App'
 import { log } from './log'
 import { mountSettingsShortcut } from './settings-shortcut'
@@ -32,7 +32,10 @@ import {
 import { createClipboardAccess, ClipboardGate } from './clipboard'
 import { AboutClient } from './about-client'
 import { ClipboardBannerImpl } from './banner'
-import { ProfileClient } from './profiles'
+import { ProfileClient, type SSHProfile } from './profiles'
+import { createShellLayoutController } from './shell-layout'
+import { mountCatalogSidebar } from './catalog-sidebar'
+import { mountShellContextBar } from './shell-context-bar'
 import { insertableSecrets, VaultClient } from './vault-client'
 import type { SecretPickerSource } from './ui/secret-picker'
 import { DialogClient } from './dialog-client'
@@ -82,6 +85,7 @@ import { confirmLabels, connectionOverlayLabels } from './i18n/kit-labels'
 import { showConfirm } from './ui/dialog'
 import { IconButton } from './ui/icon-button'
 import { CheckCircleIcon, RefreshIcon } from './ui/icons'
+import * as icons from './ui/icons'
 import { SettingsObserver } from './settings-observer'
 import { mountClientHost } from './client-host'
 import { mountWindowGeometry } from './window-geometry'
@@ -113,6 +117,7 @@ import {
   createPortsPanelServices,
   createPortsPauseControl,
   portsHelperGate,
+  POLL_INTERVAL_MS,
 } from './ports'
 import { profileRows } from './quick-connect-assembly'
 import { showToast } from './ui/toast'
@@ -272,6 +277,23 @@ function main(): void {
   const panes = document.getElementById('panes')!
   const activityBar = document.getElementById('activitybar')!
   const sidebarPanel = document.getElementById('sidebar')!
+  const catalogSidebarHost = document.getElementById('catalog-sidebar')!
+  const contextBarHost = document.getElementById('context-bar')!
+  document.documentElement.dataset.shell = 'c4b'
+  document.documentElement.style.setProperty('--activity-bar-width', '0px')
+  const shellLayout = createShellLayoutController()
+  const [catalogProfiles, setCatalogProfiles] = createSignal<SSHProfile[]>([])
+  const [activeInspectorView, setActiveInspectorView] = createSignal<string | null>(null)
+  const [inspectorOpen, setInspectorOpen] = createSignal(false)
+  const [contextBarVisible, setContextBarVisible] = createSignal(true)
+  const [portsCountsByPane, setPortsCountsByPane] = createSignal<Record<string, number>>({})
+  let lastSurfaceWasSettings = false
+  let refreshCatalogProfiles: () => void = () => {}
+  const syncShellState = (): void => {
+    setActiveInspectorView(sidebar?.activeViewId() ?? null)
+    setInspectorOpen(sidebar?.isOpen() ?? false)
+    setContextBarVisible(tm?.activeSurfaceType() !== SURFACE_SETTINGS)
+  }
 
   // The platform clipboard, before the controller that offers to write to it
   // (nocx-vh2hr.1.16): one instance for the whole window, shared with Settings.
@@ -949,7 +971,37 @@ function main(): void {
   // onActivePaneChange, so switching SSH tabs re-scopes the panel, a local
   // tab shows this machine's listeners, and a tab with no ports scope
   // shows the no-connection state (nocx-wzc4.8).
-  const portsServices = createPortsPanelServices(dispatcher)
+  const rawPortsServices = createPortsPanelServices(dispatcher)
+  const recordPortsCount = (
+    paneId: string,
+    res: Awaited<ReturnType<typeof rawPortsServices.status>>,
+  ) => {
+    const st = res.discovery.state
+    if (st === 'available' || st === 'available-limited') {
+      const count = res.discovery.listeners.length
+      setPortsCountsByPane((prev) => ({ ...prev, [paneId]: count }))
+    } else {
+      setPortsCountsByPane((prev) => {
+        if (!(paneId in prev)) return prev
+        const next = { ...prev }
+        delete next[paneId]
+        return next
+      })
+    }
+  }
+  const portsServices = {
+    ...rawPortsServices,
+    async status(paneId: string) {
+      const res = await rawPortsServices.status(paneId)
+      recordPortsCount(paneId, res)
+      return res
+    },
+    async sample(paneId: string) {
+      const res = await rawPortsServices.sample(paneId)
+      recordPortsCount(paneId, res)
+      return res
+    },
+  }
   const [portsIsLocal, setPortsIsLocal] = createSignal(
     tm.activeTerminalContent()?.sshOptions() === null,
   )
@@ -1389,7 +1441,16 @@ function main(): void {
       open: (sessionId, cwd) => gitServicesTracked.open(sessionId, cwd, 'background'),
       close: (bindingId) => gitServicesTracked.close(bindingId, 'background'),
     })
+  createEffect(() => {
+    const origin = activeOrigin()
+    const visible = contextBarVisible()
+    untrack(() => {
+      gitStore.rescope(origin)
+      gitStore.setVisible(visible)
+    })
+  })
   const gitView = createGitView({
+    shellOwnsStatus: true,
     services: gitServicesTracked,
     store: gitStore,
     activeOrigin,
@@ -1615,6 +1676,38 @@ function main(): void {
   // controller feeds both the header toggle and the panel's status merges,
   // so the two can never disagree about the backend's flag.
   const portsPause = createPortsPauseControl()
+  createEffect(() => {
+    const paneId = portsTargetId()
+    if (
+      paneId === null ||
+      !contextBarVisible() ||
+      (inspectorOpen() && activeInspectorView() === 'ports') ||
+      portsPause.paused() ||
+      portsHelperGate(paneId, activeOrigin()) !== null
+    )
+      return
+
+    let disposed = false
+    let pending = false
+    const sample = async () => {
+      if (pending) return
+      pending = true
+      try {
+        const result = await rawPortsServices.sample(paneId)
+        if (!disposed) recordPortsCount(paneId, result)
+      } catch {
+        // A disconnected helper is retried on the next eligible tick.
+      } finally {
+        pending = false
+      }
+    }
+    void sample()
+    const timer = setInterval(() => void sample(), POLL_INTERVAL_MS)
+    onCleanup(() => {
+      disposed = true
+      clearInterval(timer)
+    })
+  })
   // The filter is a HEADER-LEVEL slot too (nocx-708q.3), for the same
   // reason Pause is: one control shared between the shell's pinned row and
   // the panel, so the field and the rows read one signal. In the body it
@@ -1823,15 +1916,100 @@ function main(): void {
   //
   // Restoration owns the complete pair, including an explicitly empty view.
   // Startup seeds only an unchosen panel (ADR-5yepvh9j).
+  mountCatalogSidebar(catalogSidebarHost, {
+    layout: shellLayout,
+    profiles: () => catalogProfiles(),
+    onOpenProfile: (profile) => {
+      void vaultController.ensureBeforeSave(() => {
+        tm.newSSHPane(
+          profile.id,
+          profile.options.host,
+          profile.options.user,
+          profile.options.port,
+          profile.name,
+        )
+        return Promise.resolve()
+      }, 'open this connection')
+    },
+    onManageConnections: () => {
+      openSettingsPane().openPage('connections')
+    },
+  })
+
+  const gitContextLabel = (): string | null => {
+    const origin = activeOrigin()
+    const storeOrigin = gitStore.origin()
+    if (!origin || !storeOrigin) return null
+    if (
+      origin.sessionId !== storeOrigin.sessionId ||
+      origin.kind !== storeOrigin.kind ||
+      origin.cwd !== storeOrigin.cwd ||
+      origin.cwdVerified !== storeOrigin.cwdVerified
+    ) {
+      return null
+    }
+    const st = gitStore.status()
+    if (!st) return null
+    const branch = st.detached ? 'HEAD' : st.branch || 'HEAD'
+    const count = st.staged.length + st.unstaged.length
+    const base = t('contextBar.git', 'Git')
+    return count > 0 ? `${base}: ${branch} · ${count}` : `${base}: ${branch}`
+  }
+
+  mountShellContextBar(contextBarHost, {
+    visible: () => contextBarVisible(),
+    activeInspectorView: () => activeInspectorView(),
+    gitLabel: gitContextLabel,
+    portsCount: () => {
+      const pid = portsTargetId()
+      if (pid === null) return null
+      return portsCountsByPane()[pid] ?? null
+    },
+    onToggleInspector: (viewId) => {
+      sidebar?.toggleView(viewId)
+    },
+    onOpenVault: () => {
+      if (vaultController.status()?.state === 'unsealed') {
+        openSettingsPane().openPage('secrets')
+      } else {
+        vaultController.openUnlock('use its secrets')
+      }
+    },
+    onOpenServices: () => openServerModule('services'),
+    onOpenApi: () => {
+      apiSidebarAction().onActivate()
+    },
+  })
+
+  refreshCatalogProfiles = (): void => {
+    void profileClient
+      .listProfiles()
+      .then((list) => setCatalogProfiles(list))
+      .catch(() => {
+        // Keep prior list on transient disconnect.
+      })
+  }
+  tm.onPanesChanged(() => {
+    const isSettings = tm.activeSurfaceType() === SURFACE_SETTINGS
+    if (lastSurfaceWasSettings && !isSettings) refreshCatalogProfiles()
+    lastSurfaceWasSettings = isSettings
+    syncShellState()
+  })
+
   applyActiveTabPanel = () => {
+    const isSettings = tm.activeSurfaceType() === SURFACE_SETTINGS
+    if (lastSurfaceWasSettings && !isSettings) refreshCatalogProfiles()
+    lastSurfaceWasSettings = isSettings
     const panel = tm.activeTabPanel()
     if (panel === null) {
       // View panes have no tab row. Settings collapses the panel; viewers
       // opened from it keep the list the person was using.
-      if (tm.activeSurfaceType() === SURFACE_SETTINGS) sidebar?.showPanel(null)
+      if (isSettings) sidebar?.showPanel(null)
+      syncShellState()
       return
     }
     sidebar?.showPanel(panel)
+    syncShellState()
   }
   const mountConnectedSidebar = (): void => {
     // The sidebar is connection-scoped: its panel clients must disappear with
@@ -1960,7 +2138,16 @@ function main(): void {
           })
         },
       },
+      {
+        isPinned: () => shellLayout.inspectorPinned(),
+        onTogglePin: () => shellLayout.toggleInspectorPinned(),
+        onStateChange: (next) => {
+          setInspectorOpen(next.open)
+          setActiveInspectorView(next.activeViewId)
+        },
+      },
     )
+    syncShellState()
 
     const arrangerHost = document.createElement('div')
     document.body.append(arrangerHost)
@@ -2452,6 +2639,65 @@ function main(): void {
   }
   wireQuickConnect(tabStrip)
 
+  tabStrip.setShellControls({
+    leftOpen: () => shellLayout.catalogOpen(),
+    onToggleLeft: () => {
+      const next = !shellLayout.catalogOpen()
+      shellLayout.setCatalogOpen(next)
+      if (next) refreshCatalogProfiles()
+    },
+    panelItems: () => {
+      const global = [NOTIFICATIONS_VIEW, operationsView, notesView]
+      return [
+        ...global,
+        ...(activeOrigin() ? sidebarViews.filter((view) => !global.includes(view)) : []),
+      ]
+        .map((view, index) => {
+          const count = view.status?.()?.count ?? 0
+          const title = view.title()
+          return {
+            id: view.id,
+            icon: icons[view.icon],
+            separatorBefore: index === global.length,
+            label: count > 0 ? `${title} · ${count}` : title,
+            onSelect: () => sidebar?.revealView(view.id),
+          }
+        })
+        .concat(
+          activeOrigin()
+            ? [
+                {
+                  id: 'services',
+                  icon: icons.ActivityIcon,
+                  separatorBefore: false,
+                  label: t('rail.server.module.services.title', 'Services'),
+                  onSelect: () => openServerModule('services'),
+                },
+              ]
+            : [],
+        )
+    },
+    unread: () => feedStore.unreadCount(),
+    operations: () => ({
+      count: operations.activeCount(),
+      progress: operations.progress()?.fraction ?? 0.24,
+      title: operationsView.title(),
+    }),
+    onOpenCommands: () => qc.showPalette(),
+    rightOpen: () => inspectorOpen(),
+    onToggleRight: () => {
+      sidebar?.toggleCollapsed()
+    },
+    onOpenSettings: () => {
+      openSettingsPane()
+    },
+    updateIndicator: {
+      available: () => updateController.state().kind !== 'hidden',
+      title: () => t('app.update.available', 'Update available'),
+      onActivate: () => updateController.showOffer(),
+    },
+  })
+
   // The snippet palette chord (⌥⌘P, snippets/chord.ts) — ONE opener, wired
   // here, reached from terminal input and the editor's arbiter chain; both
   // delegate through the pane's TerminalContent (AD-8). The chord is
@@ -2476,7 +2722,11 @@ function main(): void {
   // with PaneManager (Ctrl+T/W/1-9), the terminal (single keystrokes), or
   // CodeMirror (which does not register this binding in its keymap).
   document.addEventListener('keydown', (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key === 'P') {
+    if (
+      (e.ctrlKey || e.metaKey) &&
+      !e.altKey &&
+      ((e.shiftKey && e.key === 'P') || (!e.shiftKey && e.key.toLowerCase() === 'k'))
+    ) {
       e.preventDefault()
       qc.showPalette()
     }
@@ -2763,6 +3013,7 @@ function main(): void {
       if (generation !== connectionGeneration || !dispatcher.connected) return
       observer.setRevision(initialSettingsRevision)
       if (!sidebar) mountConnectedSidebar()
+      refreshCatalogProfiles()
       try {
         if (!initialPaneStarted) {
           initialPaneStarted = true

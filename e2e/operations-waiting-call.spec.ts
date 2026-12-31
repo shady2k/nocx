@@ -24,6 +24,7 @@ import { chmodSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
+  showSidebarView,
   appReadyForInput,
   bindEndpoint,
   openControlPlane,
@@ -93,7 +94,7 @@ test('a waiting call takes a row, and Cancel takes it away with the answer', asy
 
     await openConnections(page)
     // Ordinary work before the slow call answered inside the threshold.
-    await page.locator('button[data-view="operations"]').click()
+    await showSidebarView(page, 'operations')
     await expect(page.getByTestId('operations-panel')).toContainText('Nothing is running')
 
     await page.getByRole('button', { name: `Test connection to ${profileName}` }).click()

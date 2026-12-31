@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  openContextTool,
   appReadyForInput,
   bindEndpoint,
   promptReady,
@@ -64,11 +65,10 @@ test('the panel says davish is missing and leaving it does not close the termina
     // The rail's Services launcher IS the entry point (nocx-y5jx1): no hub,
     // no popover — the button on the rail opens the panel's tab for the host
     // the active SSH terminal speaks for.
-    await expect(page.locator('[data-server-module="services"]')).toBeVisible({ timeout: 30_000 })
     const terminalTab = page.locator('.nocx-tab[aria-selected="true"]')
     const terminalId = await terminalTab.getAttribute('data-pane-id')
 
-    await page.locator('[data-server-module="services"]').click()
+    await openContextTool(page, 'Services')
     const panel = page.locator('[data-server-panel]')
     await expect(panel).toBeVisible()
     // An empty frame would read as "there are no services"; a reason is the

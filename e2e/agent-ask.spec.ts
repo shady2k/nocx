@@ -464,7 +464,12 @@ test.describe('agent ask about a frozen block (nocx-x8s2.2)', () => {
     const resultPanel = detail.locator('#ui-tabpanel-result')
     await expect(resultPanel.locator('pre')).toContainText(markerA)
     await page.setViewportSize({ width: 440, height: 800 })
-    await expect(detail).toHaveAttribute('data-inspector-overlay', '')
+    await expect(detail).toBeVisible()
+    const inspectorBox = (await detail.boundingBox())!
+    const terminalBox = (await page.locator('#panes').boundingBox())!
+    expect(terminalBox.width).toBeGreaterThan(0)
+    expect(terminalBox.x + terminalBox.width).toBeLessThanOrEqual(inspectorBox.x)
+    expect(inspectorBox.x + inspectorBox.width).toBeLessThanOrEqual(440)
     await expect(resultPanel.locator('pre')).toContainText(markerA)
     await trigger.press('Escape')
     await expect(detail.getByRole('heading', { name: /Read session/ })).toHaveCount(0)

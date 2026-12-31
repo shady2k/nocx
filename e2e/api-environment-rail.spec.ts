@@ -1,3 +1,4 @@
+import { openApiFromContext } from './api-workbench'
 /**
  * e2e: the environments rail keeps a choice made while no request is open
  * (nocx-1ebrs.46).
@@ -81,7 +82,7 @@ test.describe('the environments rail keeps a choice made beside the form', () =>
     await page.goto('/')
     await expect(page.locator('.nocx-tab-title').first()).not.toHaveText('', { timeout: 15_000 })
     await appReadyForInput(page)
-    await page.locator('.activity-bar button[data-action="api"]').click()
+    await openApiFromContext(page)
     const workbench = page.locator('.api-workbench')
     await expect(workbench).toBeVisible({ timeout: 15_000 })
     await workbench.locator('#api-collections-menu').click()

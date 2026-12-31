@@ -83,6 +83,7 @@ import {
   showSidebarView,
   test,
   type Page,
+  openContextTool,
 } from './harness'
 import { readStand } from './stand'
 import { dropFileOnActivePane } from './drop-gesture'
@@ -686,7 +687,7 @@ test('one port tool on one host: the saved tab and the hand-typed tab both list 
     // The tab in front is the SAVED one, and what follows is what it shows.
     await expect(page.locator(TAB).nth(1)).toHaveAttribute('aria-selected', 'true')
 
-    await showSidebarView(page, 'ports')
+    await openContextTool(page, /^(?:\d+ )?Ports$/)
     // The fixture's own listener, named by the port a person reads. Nothing in
     // this assertion knows how the sample travelled: the panel is the surface,
     // and the row is the host's fact.
@@ -728,7 +729,7 @@ test('one port tool on one host: the saved tab and the hand-typed tab both list 
     // A NEW TAB OPENS WITH NO PANEL VIEW, so the sidebar the saved tab left on
     // Ports is not the hand-typed tab's view: the person opens Ports again, and
     // only then is the panel scoped to the tab in front.
-    await showSidebarView(page, 'ports')
+    await openContextTool(page, /^(?:\d+ )?Ports$/)
     // The panel on the ad-hoc tab answers about the SAME listener: the row is
     // the host's fact, not the profile's, and the owner is read on this tab too.
     const adHocRow = page.locator(PORTS_ROW, { hasText: String(FIXTURE_LISTENER_PORT) })

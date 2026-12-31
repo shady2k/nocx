@@ -187,27 +187,38 @@ export async function openHelperPaneAfterServing(page: Page, profileName: string
   await promptReady(page)
 }
 
-/**
- * Put the sidebar on `viewId` and leave it there.
- *
- * IDEMPOTENT ON PURPOSE, because the activity-bar button is a TOGGLE and the
- * sidebar's active view is now PERSISTED (nocx-mqie.1, ADR-0048): a spec that
- * reloads mid-test comes back with its view ALREADY showing, and a second
- * unconditional click is then the thing that closes the panel it was asked to
- * open. That is what the notes spec did across its `page.reload()`, and it is
- * the single-test version of what `resetStand` handles between tests.
- *
- * `aria-selected` is the button's own account of whether its view is the one
- * on screen (ui/icon-button.tsx), so it answers the question directly rather
- * than by guessing from the panel.
- */
+/** Open a workspace tool from its button or the responsive overflow. */
+export async function openContextTool(page: Page, name: string | RegExp): Promise<void> {
+  const toolbar = page.getByRole('toolbar', { name: 'Workspace context and tools' })
+  const direct = toolbar.getByRole('button', { name, exact: true })
+  const more = toolbar.getByRole('button', { name: 'More', exact: true })
+  const item = page.getByRole('menuitem', { name, exact: true })
+  await baseExpect(async () => {
+    if (await item.isVisible()) {
+      await item.click({ timeout: 500 })
+    } else if (await direct.isVisible()) {
+      await direct.click({ timeout: 500 })
+    } else {
+      if (!(await page.getByRole('menu').isVisible())) await more.click({ timeout: 500 })
+      await item.click({ timeout: 500 })
+    }
+  }).toPass({ timeout: 10_000 })
+}
+
+/** Choose a panel or launcher by its stable menu identifier. */
+export async function openPanelFromC4b(page: Page, id: string): Promise<void> {
+  await page.getByRole('button', { name: 'Panels', exact: true }).click()
+  await page.getByRole('menu').locator(`[data-item-id="${id}"]`).click()
+}
+
+/** Reveal a sidebar view without closing a view that is already visible. */
 export async function showSidebarView(page: Page, viewId: string): Promise<void> {
-  const button = page.locator(`.activity-bar button[data-view="${viewId}"]`)
-  await baseExpect(button).toBeVisible({ timeout: 15_000 })
-  if ((await button.getAttribute('aria-selected')) !== 'true') {
-    await button.click()
+  const panel = page.locator('#sidebar')
+  if ((await panel.getAttribute('data-active-view')) !== viewId || !(await panel.isVisible())) {
+    await openPanelFromC4b(page, viewId)
   }
-  await baseExpect(button).toHaveAttribute('aria-selected', 'true', { timeout: 10_000 })
+  await baseExpect(panel).toHaveAttribute('data-active-view', viewId)
+  await baseExpect(panel).toBeVisible()
 }
 
 /**

@@ -719,6 +719,11 @@ async function resetStand(): Promise<void> {
     if (settings.values['ui.language'] !== 'en') {
       await wire.call('settings.reset', { key: 'ui.language' })
     }
+    // Pet specs opt in on the backend. The next test starts at the default
+    // even if the previous renderer closed before it could opt out.
+    if (settings.values['pets.enabled'] === true) {
+      await wire.call('settings.reset', { key: 'pets.enabled' })
+    }
 
     const layout = (await wire.call('layout.read', {})) as { panes: { id: string }[] }
     for (const pane of layout.panes) {

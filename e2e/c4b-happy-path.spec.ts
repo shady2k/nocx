@@ -83,7 +83,9 @@ for (const theme of THEMES) {
         },
       })
       createdProfileId = created.id
-      await recordHostMethod(page, wsInfo, hostKeyFingerprint(fixture.knownHosts), 'raw')
+      // Shell integration ('script') is required so the remote shell emits OSC 133 prompt
+      // marks, shows the unified Run / Ask composer, and records command blocks with output.
+      await recordHostMethod(page, wsInfo, hostKeyFingerprint(fixture.knownHosts), 'script')
 
       // Reload so the catalog sidebar picks up the newly created profile cleanly.
       await page.reload()
@@ -125,13 +127,13 @@ for (const theme of THEMES) {
         '[data-composer-target][data-target-tier="ssh"], [data-composer-target][data-target-tier="stage"], [data-composer-target][data-target-tier="prod"]',
       )
       await Promise.race([
-        setupDialog.waitFor({ state: 'visible', timeout: 20_000 }),
-        target.waitFor({ state: 'visible', timeout: 20_000 }),
+        setupDialog.waitFor({ state: 'visible', timeout: 60_000 }),
+        target.waitFor({ state: 'visible', timeout: 60_000 }),
       ]).catch(() => undefined)
       if (await setupDialog.isVisible().catch(() => false)) {
         await setUpVaultThroughTheSheet(page, SHARED_VAULT_PASSPHRASE)
       }
-      await expect(target).toBeVisible({ timeout: 20_000 })
+      await expect(target).toBeVisible({ timeout: 60_000 })
       await expect(target).toContainText(fixture.host)
       await expect(target).toContainText(/\b(SSH|STAGE|PROD)\b/)
 

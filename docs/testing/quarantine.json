@@ -134,10 +134,6 @@
       "bead": "nocx-wfcb4"
     },
     {
-      "test": "e2e:e2e/restore.spec.ts › the application opens on what you left (nocx-l21ib) › the tabs, and the output of what ran in them, come back",
-      "bead": "nocx-89drz"
-    },
-    {
       "test": "e2e:e2e/ssh-legacy-integration.spec.ts › remote zsh retires an installer-era loader and completes its first command",
       "bead": "nocx-o7knq"
     },

@@ -51,6 +51,7 @@ const DEFAULT_UI_STATE: UIState = {
 
 export class UIStateClient {
   private current: UIState = structuredClone(DEFAULT_UI_STATE)
+  private writes: Promise<void> = Promise.resolve()
 
   constructor(private dispatcher: Dispatcher) {}
 
@@ -72,17 +73,28 @@ export class UIStateClient {
     return this.current
   }
 
-  /** Merge a change and write it. Resolves with the state as the backend now
-   *  holds it, which is not always what was sent. Rejects only so a caller
-   *  that wants to warn can; the width controller's seam does exactly that. */
+  /** Merge a change and write it. Writes are serialized so an older in-flight
+   *  `uistate.set` can never overwrite a newer patch or stale another field.
+   *  Resolves with the state as the backend now holds it, which is not always
+   *  what was sent. Rejects only so a caller that wants to warn can; the width
+   *  controller's seam does exactly that. */
   async save(patch: UIStatePatch): Promise<UIState> {
-    const next: UIState = {
-      sidebar: { ...this.current.sidebar, ...patch.sidebar },
-      activeTab: patch.activeTab ?? this.current.activeTab,
-      rail: patch.rail ?? this.current.rail,
-    }
-    const stored = await this.dispatcher.call<UIState>('uistate.set', next)
-    this.current = stored
-    return this.current
+    const run = this.writes.then(async () => {
+      const next: UIState = {
+        sidebar: { ...this.current.sidebar, ...patch.sidebar },
+        activeTab: patch.activeTab ?? this.current.activeTab,
+        rail: patch.rail ?? this.current.rail,
+      }
+      const stored = await this.dispatcher.call<UIState>('uistate.set', next)
+      this.current = stored
+      return this.current
+    })
+    // Keep the queue alive across rejections so one failed write never wedges
+    // subsequent saves; the caller still receives the original rejection.
+    this.writes = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    return run
   }
 }

@@ -28,6 +28,7 @@ import {
   bindResolvableEndpoint,
   endUnattachedSession,
   openControlPlane,
+  persistedActiveTab,
   promptReady,
   clickIntoEditor,
   resolveBackend,
@@ -48,7 +49,11 @@ const BOUNDARY = '[data-restore-boundary="true"]'
 const RESTORE_ROW = '.ui-settings-row[data-key="restore.onStartup"]'
 
 const test = base.extend<{
-  restoreBackend: { endpoint: BackendEndpoint; restart(): Promise<void> }
+  restoreBackend: {
+    endpoint: BackendEndpoint
+    persistedActiveTab(): unknown
+    restart(): Promise<void>
+  }
 }>({
   restoreBackend: [
     async ({ page }, use, testInfo) => {
@@ -73,6 +78,9 @@ const test = base.extend<{
         await use({
           get endpoint() {
             return endpoint
+          },
+          persistedActiveTab() {
+            return persistedActiveTab(backend)
           },
           async restart() {
             endpoint = await backend.restart()
@@ -243,6 +251,19 @@ test.describe('the application opens on what you left (nocx-l21ib)', () => {
         return layout.panes.map((pane) => pane.cwd).sort()
       })
       .toEqual(['/', '/usr'])
+    // Wait for the fire-and-forget activeTab write from panes.ts to reach disk
+    // before leaving the renderer for about:blank. uistate.get only reads the
+    // in-memory mirror, and restart() can kill the server before its debounced
+    // write is flushed.
+    await expect
+      .poll(async () => {
+        const layout = (await rpc(page, restoreBackend.endpoint, 'layout.read', {})) as {
+          panes: { id: string; cwd: string }[]
+        }
+        const secondPane = layout.panes.find((pane) => pane.cwd === '/')
+        return secondPane !== undefined && restoreBackend.persistedActiveTab() === secondPane.id
+      })
+      .toBe(true)
 
     // The helper may re-adopt live shells across coordinator restart. Leave
     // the renderer and end both shells first; the saved panes and ledger stay.

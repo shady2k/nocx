@@ -9,7 +9,15 @@
 import { appendFileSync, mkdirSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
-import { appReadyForInput, expect, openContextTool, resolveBackend, test } from './harness'
+import {
+  appReadyForInput,
+  expect,
+  openPanelFromC4b,
+  promptReadyForOpenedShell,
+  resolveBackend,
+  selectSavedSSHProfile,
+  test,
+} from './harness'
 import {
   createShortRemoteHome,
   hostKeyFingerprint,
@@ -107,12 +115,10 @@ for (const theme of THEMES) {
         },
       })
       profileId = profile.id
-      await page.keyboard.press('ControlOrMeta+Shift+P')
-      await page.locator('.quick-connect__search input').fill(name)
-      await expect(page.locator('.quick-connect__item', { hasText: name })).toBeVisible()
-      await page.keyboard.press('Enter')
-      await expect(page.locator('.pane.active .nocx-editor-input')).toBeVisible()
-      await openContextTool(page, /^(?:\d+ )?Ports$/)
+      await selectSavedSSHProfile(page, name)
+      await promptReadyForOpenedShell(page)
+      await openPanelFromC4b(page, 'ports')
+      await expect(page.locator('#sidebar')).toHaveAttribute('data-active-view', 'ports')
 
       const forwardedRow = page.getByTestId('forwarded-row').filter({ hasText: forwarded })
       const failedRow = page.getByTestId('forwarded-row').filter({ hasText: failed })

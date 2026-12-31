@@ -1087,6 +1087,7 @@ test('prepare distinguishes moved, unchanged, and supporting-only commits', () =
       { id: 1, name: 'publish', conclusion: 'success', steps: [{}] },
       { id: 2, name: 'prove-linux', conclusion: 'success', steps: [{}] },
       { id: 3, name: 'prove-macos', conclusion: 'cancelled', steps: [] },
+      { id: 4, name: 'retry-runner-shortage', conclusion: 'failure', steps: [{}] },
     ],
     annotations: {
       3: [

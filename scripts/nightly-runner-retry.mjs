@@ -75,6 +75,10 @@ export const isRunnerShortage = (job, annotations) =>
 // purpose: the first is the case being decided, the second is what a real
 // failure leaves behind.
 const REAL_FAILURES = new Set(['failure', 'timed_out', 'startup_failure'])
+// `retry-runner-shortage` reports `unpromotable` and `exhausted` by exiting 1.
+// Reading a completed attempt back during `rebuild-same-sha` must not mistake
+// that diagnostic verdict for a real build or proof failure.
+const RETRY_JOB_NAME = 'retry-runner-shortage'
 
 export function retryPlan({
   jobs = [],
@@ -93,7 +97,9 @@ export function retryPlan({
       reason: 'this run publishes nothing, so a missing runner costs no publication',
     }
 
-  const failed = jobs.filter((job) => REAL_FAILURES.has(job.conclusion))
+  const failed = jobs.filter(
+    (job) => job.name !== RETRY_JOB_NAME && REAL_FAILURES.has(job.conclusion),
+  )
   if (failed.length > 0)
     return {
       action: 'none',

@@ -176,6 +176,9 @@ test('a run that already published is not dispatched again, and fails loudly as 
     { id: 1, name: 'build / build-macos', conclusion: 'success', steps: [{}] },
     { id: 2, name: 'publish', conclusion: 'success', steps: [{}] },
     { id: 3, name: 'prove-macos', conclusion: 'cancelled', steps: [] },
+    // On a completed attempt read back by rebuild-same-sha, the diagnostic job
+    // itself exited 1 after reporting unpromotable; it is not a real failure.
+    { id: 4, name: 'retry-runner-shortage', conclusion: 'failure', steps: [{}] },
   ]
   const plan = retryPlan({
     jobs,
@@ -193,6 +196,15 @@ test('a run that already published is not dispatched again, and fails loudly as 
     'unpromotable=true',
     'next_depth=',
   ])
+  // A real failure in another job beside retry-runner-shortage still blocks.
+  const withRealFailure = retryPlan({
+    jobs: [...jobs, { id: 5, name: 'prove-linux', conclusion: 'failure', steps: [{}] }],
+    annotations: { 3: shortage(NOT_ACQUIRED) },
+    ...scheduled,
+    depth: 0,
+  })
+  assert.equal(withRealFailure.action, 'none')
+  assert.match(withRealFailure.reason, /real failure \(prove-linux\)/)
 })
 
 test('the retry chain is bounded by the depth the dispatch carries', () => {

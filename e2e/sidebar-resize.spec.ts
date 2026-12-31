@@ -23,7 +23,7 @@ import { mkdtempSync, appendFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
-  openContextTool,
+  showSidebarView,
   standalone as base,
   appReadyForInput,
   VaultBackend,
@@ -94,7 +94,8 @@ async function openGitPanel(page: import('@playwright/test').Page, repo: GitRepo
   await page.keyboard.type(`cd ${shellQuote(repo.root)}`)
   await page.keyboard.press('Enter')
   await expect(page.locator(TAB_TITLE).first()).toContainText(repo.basename, { timeout: 20_000 })
-  await openContextTool(page, /^Git\b/)
+  await expect(page.getByRole('button', { name: /^Git: / })).toBeVisible()
+  await showSidebarView(page, 'git')
   await expect(page.locator(BRANCH)).toBeVisible({ timeout: 20_000 })
 }
 

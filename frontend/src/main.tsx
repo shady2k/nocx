@@ -2629,7 +2629,9 @@ function main(): void {
             onSelect: () => sidebar?.revealView(view.id),
           }
         })
-      const sessionItems = activeOrigin()
+      const origin = activeOrigin()
+      const sessionTitle = origin ? tm.sessionDisplayName(origin.sessionId) : null
+      const sessionItems = origin
         ? [
             {
               id: gitView.id,
@@ -2669,13 +2671,14 @@ function main(): void {
             },
           ].filter((item) => item.id === 'vault' || item.id === 'api' || visible.has(item.id))
         : []
-      return [
-        ...globals,
-        ...sessionItems.map((item, index) => ({
-          ...item,
-          separatorBefore: index === 0 && globals.length > 0,
-        })),
-      ]
+      return [...globals, ...sessionItems].map((item) => ({
+        ...item,
+        current: inspectorOpen() && activeInspectorView() === item.id,
+        sectionLabel:
+          origin && item === sessionItems[0]
+            ? `${sessionTitle ?? t('shell.panels.session', 'Session')} · ${origin.host ?? 'LOCAL'}`
+            : undefined,
+      }))
     },
     unread: () => feedStore.unreadCount(),
     operations: () => ({

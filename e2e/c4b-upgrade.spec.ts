@@ -122,12 +122,32 @@ for (const theme of ['graphite', 'light']) {
       await expect(composer.getByRole('radio', { name: 'Ask', exact: true })).toBeVisible()
       await expect(composer.locator('[data-composer-target]')).toContainText('LOCAL')
       await expect(topBar).toHaveCSS('height', '50px')
-      const git = page.locator('#context-bar').getByRole('button', { name: /^Git/ })
+      const activeTab = topBar.getByRole('tab', { selected: true })
+      await expect(activeTab.locator('.nocx-tab-title')).toHaveText('~')
+      await expect(activeTab.locator('.nocx-tab-title')).toBeInViewport({ ratio: 1 })
+      await expect(activeTab.locator('.nocx-tab-status')).toBeInViewport({ ratio: 1 })
+      await expect(activeTab.getByRole('button', { name: 'Close tab' })).toBeInViewport({
+        ratio: 1,
+      })
+      await expect(topBar.locator('.tabs-container')).toHaveCSS('mask-image', 'none')
+      if (viewport.width === 1440) {
+        await expect(activeTab).toHaveCSS('min-width', '184px')
+      }
+      const context = page.locator('#context-bar')
+      const git = context.getByRole('button', { name: /^Git/ })
       await git.click()
       await expect(page.locator('#sidebar')).toBeVisible()
+      const ports = context.getByRole('button', { name: /Ports/ })
+      await expect(ports).toBeInViewport({ ratio: 1 })
+      await ports.click({ trial: true })
       await page.screenshot({ path: testInfo.outputPath(`${theme}-${viewport.width}-git.png`) })
       await topBar.getByRole('button', { name: 'Panels', exact: true }).click()
-      await expect(page.getByRole('menu')).toBeVisible()
+      const panels = page.getByRole('menu')
+      await expect(panels.getByText('~ · LOCAL', { exact: true })).toBeVisible()
+      await expect(panels.getByRole('menuitem', { name: 'Git', exact: true })).toHaveAttribute(
+        'aria-current',
+        'true',
+      )
       await page.screenshot({ path: testInfo.outputPath(`${theme}-${viewport.width}-panels.png`) })
     })
   }

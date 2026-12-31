@@ -2997,6 +2997,7 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
   'shell.commands': 'Commands',
   'shell.commands.shortcut': 'Commands ⌘K',
   'shell.panels': 'Panels',
+  'shell.panels.session': 'Session',
   'tabs.more.aria': 'More',
   'tabs.showAll.aria': 'Show all workspaces',
   'tabs.filter.placeholder': 'Filter tabs…',

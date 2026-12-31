@@ -639,6 +639,7 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
   'shell.commands': 'Команды',
   'shell.commands.shortcut': 'Команды ⌘K',
   'shell.panels': 'Панели',
+  'shell.panels.session': 'Сессия',
   'tabs.more.aria': 'Ещё',
   'tabs.showAll.aria': 'Показать все рабочие пространства',
   'tabs.filter.placeholder': 'Фильтровать вкладки…',

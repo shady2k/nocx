@@ -167,8 +167,8 @@
   box-sizing: border-box;
 }
 
-/* At compact widths the inspector gets a usable column rather than clipping
-   its controls. Keep the catalog preference intact when space returns. */
+/* At compact widths the inspector floats over the terminal stream while
+   the context toolbar keeps the width of the workspace. */
 @media (max-width: 639px) {
   #body:has(> #sidebar:not(.collapsed)) > #catalog-sidebar {
     display: none;
@@ -220,6 +220,20 @@
   inset-inline-end: 0;
   max-inline-size: 100%;
   z-index: 2;
+}
+
+@media (max-width: 639px) {
+  #sidebar:not(.collapsed) {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: 0;
+    max-width: 100%;
+    z-index: 2;
+  }
+
+  #body:has(#shell-context-bar:not([hidden])) > #sidebar:not(.collapsed) {
+    inset-block-start: var(--terminal-context-height);
+  }
 }
 
 #sidebar.collapsed {

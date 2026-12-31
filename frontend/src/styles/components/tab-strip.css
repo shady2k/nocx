@@ -105,6 +105,17 @@
   );
 }
 
+@media (max-width: 639px) {
+  /* A single tab can use the available strip without hiding either end. */
+  .tabs-container:has(> .nocx-tab:only-child) {
+    mask-image: none;
+  }
+
+  .tabs-container > .nocx-tab:only-child {
+    min-width: min(100%, var(--terminal-tab-min-width));
+  }
+}
+
 /* ── Flexible spacer ── absorbs leftover width so tabs never stretch ── */
 
 .tabbar-spacer {

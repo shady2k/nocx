@@ -5,7 +5,7 @@
 .st-rules__state {
   display: flex;
   align-items: baseline;
-  gap: 0.75rem;
+  gap: var(--space-3);
 }
 
 /* The sentence says what nocx will DO with this agent, so it is allowed to be
@@ -18,7 +18,7 @@
 .st-rules__controls {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: var(--space-2);
   flex-wrap: wrap;
 }
 

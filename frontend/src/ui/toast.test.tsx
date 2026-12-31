@@ -211,39 +211,12 @@ describe('the notification area sits under the tab strip', () => {
   })
 
   it('has one fixed column width instead of hugging each message', () => {
-    expect(host()).toMatch(
-      /width:\s*min\(380px,\s*calc\(100vw - var\(--activity-bar-width\) - var\(--space-8\)\)\)/,
-    )
-  })
-})
-
-// ── The notification area clears the activity bar (nocx-u5zoc) ────────────
-//
-// The host is fixed to the viewport's bottom-right corner. Once the activity
-// bar is on the trailing edge, that corner is the rail's bottom zone — the
-// API workbench and Settings buttons — and a `danger` toast is sticky, so it
-// would sit on two global actions until dismissed.
-//
-// Read off the stylesheet SOURCE because jsdom loads no CSS: a
-// getComputedStyle assertion here would pass against a stylesheet that says
-// anything at all. Same reason sidebar.test.tsx reads its file. What a user
-// can see is asserted in a real browser by
-// e2e/toast-clears-activity-bar.spec.ts — this pair is the ratchet against
-// somebody re-hardcoding the number, not the proof that the layout is right.
-describe('the notification area clears the activity bar', () => {
-  const TOAST_CSS = readFileSync('src/styles/components/toast.css', 'utf8')
-  const TOKENS_CSS = readFileSync('src/styles/tokens.css', 'utf8')
-
-  it('offsets its right edge by the rail width rather than hugging the corner', () => {
-    expect(TOAST_CSS).toMatch(
-      /\.ui-toast-host\s*\{[^}]*right:\s*calc\(var\(--space-4\)\s*\+\s*var\(--activity-bar-width\)\)/,
-    )
+    expect(host()).toMatch(/width:\s*min\(380px,\s*calc\(100vw - var\(--space-8\)\)\)/)
   })
 
-  it('the rail width is a token, so the two rules cannot drift apart', () => {
-    // 56px since the mockup-decision-record pass (round 2, nocx-9bpeq.23):
-    // was 48px until the activity rail scaled up with the tab strip.
-    expect(TOKENS_CSS).toMatch(/--activity-bar-width:\s*56px/)
+  it('uses only the trailing gutter now that the shell has no activity bar', () => {
+    expect(host()).toMatch(/inset-inline-end:\s*var\(--space-4\)/)
+    expect(host()).not.toContain('--activity-bar-width')
   })
 })
 

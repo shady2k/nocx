@@ -158,6 +158,10 @@
       "bead": "nocx-zw847"
     },
     {
+      "test": "e2e:e2e/block-header-column.spec.ts › a running command nested in a turn › aligns and inspects a nested CMD",
+      "bead": "nocx-6s6my"
+    },
+    {
       "test": "e2e:e2e/procedural-suffix-budget.spec.ts › procedural suffix frame budget › retains unchanged ink, exact pixels and the idle display cadence",
       "bead": "nocx-e6kmg.49"
     },

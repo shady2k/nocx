@@ -4,6 +4,7 @@ import { render, fireEvent } from '@solidjs/testing-library'
 import { CatalogSidebar } from './catalog-sidebar'
 import { ShellContextBar } from './shell-context-bar'
 import { createShellLayoutController } from './shell-layout'
+import { mountSidebar } from './sidebar'
 import type { SSHProfile } from './profiles'
 
 function makeProfile(id: string, name: string, host: string, user = 'ops'): SSHProfile {
@@ -97,5 +98,54 @@ describe('C4b shell components (nocx-zdme4.3)', () => {
     expect(onOpenVault).toHaveBeenCalledTimes(1)
     fireEvent.click(view.getByText('API'))
     expect(onOpenApi).toHaveBeenCalledTimes(1)
+  })
+
+  it('mounts the inspector sidebar headless when no legacy activity bar is provided', () => {
+    const panel = document.createElement('div')
+    panel.id = 'sidebar'
+    document.body.appendChild(panel)
+    const save = vi.fn()
+    const handle = mountSidebar(
+      null,
+      panel,
+      [
+        {
+          id: 'files',
+          title: () => 'Files',
+          icon: 'FolderIcon',
+          view: () => <div>Files panel</div>,
+          order: 0,
+        },
+        {
+          id: 'ports',
+          title: () => 'Ports',
+          icon: 'PlugIcon',
+          view: () => <div>Ports panel</div>,
+          order: 1,
+        },
+      ],
+      [],
+      { panel: { view: 'files', collapsed: true }, save },
+    )
+
+    try {
+      expect(document.getElementById('activitybar')).toBeNull()
+      expect(panel.classList.contains('collapsed')).toBe(true)
+      expect(handle.isOpen()).toBe(false)
+
+      handle.revealView('ports')
+      expect(panel.classList.contains('collapsed')).toBe(false)
+      expect(handle.isOpen()).toBe(true)
+      expect(handle.activeViewId()).toBe('ports')
+      expect(save).toHaveBeenCalledWith({ view: 'ports', collapsed: false })
+
+      handle.toggleCollapsed()
+      expect(panel.classList.contains('collapsed')).toBe(true)
+      expect(handle.isOpen()).toBe(false)
+      expect(save).toHaveBeenCalledWith({ view: 'ports', collapsed: true })
+    } finally {
+      handle.destroy()
+      panel.remove()
+    }
   })
 })

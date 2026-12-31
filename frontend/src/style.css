@@ -156,7 +156,7 @@
   min-height: 0;
 }
 
-:root[data-shell='c4b'] #sidebar {
+#sidebar {
   flex: 0 0 var(--sidebar-width, 240px);
   max-width: min(100%, max(200px, calc((100vw - 240px) / 2)));
   min-width: 0;
@@ -166,11 +166,11 @@
 /* At compact widths the inspector gets a usable column rather than clipping
    its controls. Keep the catalog preference intact when space returns. */
 @media (max-width: 639px) {
-  :root[data-shell='c4b'] #body:has(> #sidebar:not(.collapsed)) > #catalog-sidebar {
+  #body:has(> #sidebar:not(.collapsed)) > #catalog-sidebar {
     display: none;
   }
 
-  :root[data-shell='c4b'] #center-workspace {
+  #center-workspace {
     min-width: 0;
   }
 }
@@ -213,8 +213,8 @@
 #sidebar[data-inspector-overlay] {
   position: absolute;
   inset-block: 0;
-  inset-inline-end: var(--activity-bar-width);
-  max-inline-size: calc(100% - var(--activity-bar-width));
+  inset-inline-end: 0;
+  max-inline-size: 100%;
   z-index: 2;
 }
 

@@ -223,7 +223,7 @@ function main(): void {
   log.info('nocx: main() called')
 
   // Single Solid root owns the shell. App renders the skeleton with empty
-  // hosts (#tabbar, #activitybar, #sidebar, #panes) that imperative code
+  // hosts (#tabbar, #sidebar, #panes) that imperative code
   // mounts into. Everything below is the composition root — no more DOM
   // construction, no hand-wired layout.
   // Bootstrap the theme before any render. Applies data-theme, validates
@@ -275,12 +275,9 @@ function main(): void {
   const bar = document.getElementById('tabbar')!
   const verticalStripHost = document.getElementById('vertical-tabstrip')!
   const panes = document.getElementById('panes')!
-  const activityBar = document.getElementById('activitybar')!
   const sidebarPanel = document.getElementById('sidebar')!
   const catalogSidebarHost = document.getElementById('catalog-sidebar')!
   const contextBarHost = document.getElementById('context-bar')!
-  document.documentElement.dataset.shell = 'c4b'
-  document.documentElement.style.setProperty('--activity-bar-width', '0px')
   const shellLayout = createShellLayoutController()
   const [catalogProfiles, setCatalogProfiles] = createSignal<SSHProfile[]>([])
   const [activeInspectorView, setActiveInspectorView] = createSignal<string | null>(null)
@@ -2011,41 +2008,39 @@ function main(): void {
     sidebar?.showPanel(panel)
     syncShellState()
   }
-  const mountConnectedSidebar = (): void => {
-    // The sidebar is connection-scoped: its panel clients must disappear with
-    // the socket so no stale "not connected" state survives an outage.
-    // The top zone's catalogue (nocx-y5jx1): every element the zone can
-    // name — the built-in side panels in registry order, then the server
-    // modules — with the kind each one is, which is what the customization
-    // dialog's type labels say. This array's order IS the untouched default.
-    const railCatalogue: RailCatalogEntry[] = [
-      ...sidebarViews.map((view) => ({
-        id: view.id,
-        kind: 'panel' as const,
-        title: view.title,
-        icon: view.icon,
-      })),
-      ...SERVER_MODULES.map((module) => ({
-        // The arrangement's key, not the module id: three modules share their
-        // id with a built-in panel, and one list needs one key per element
-        // (serverModuleRailId).
-        id: serverModuleRailId(module.id),
-        kind: 'module' as const,
-        title: module.title,
-        icon: module.icon,
-      })),
-    ]
-    // The stored arrangement resolved against THIS build's catalogue: every
-    // element once, in stored order, unknown ids repaired away and new
-    // elements appended with their default visibility.
-    const railResolved = () =>
-      resolveRailLayout(
-        railModules(),
-        railCatalogue.map((entry) => entry.id),
-      )
+  // The top zone's catalogue (nocx-y5jx1): every element the zone can
+  // name — the built-in side panels in registry order, then the server
+  // modules — with the kind each one is, which is what the customization
+  // dialog's type labels say. This array's order IS the untouched default.
+  const railCatalogue: RailCatalogEntry[] = [
+    ...sidebarViews.map((view) => ({
+      id: view.id,
+      kind: 'panel' as const,
+      title: view.title,
+      icon: view.icon,
+    })),
+    ...SERVER_MODULES.map((module) => ({
+      // The arrangement's key, not the module id: three modules share their
+      // id with a built-in panel, and one list needs one key per element
+      // (serverModuleRailId).
+      id: serverModuleRailId(module.id),
+      kind: 'module' as const,
+      title: module.title,
+      icon: module.icon,
+    })),
+  ]
+  // The menu, inspector shortcuts, and customization share the same layout.
+  const railResolved = () =>
+    resolveRailLayout(
+      railModules(),
+      railCatalogue.map((entry) => entry.id),
+    )
+  const visiblePanelIds = () => visibleRailIds(railResolved())
 
+  const mountConnectedSidebar = (): void => {
+    // Connection-scoped clients disappear with the socket.
     sidebar = mountSidebar(
-      activityBar,
+      null,
       sidebarPanel,
       sidebarViews,
       /* actions */ [
@@ -2113,7 +2108,7 @@ function main(): void {
       // this machine, when no terminal is in front and no SSH session
       // answers.
       {
-        visibleIds: () => visibleRailIds(railResolved()),
+        visibleIds: visiblePanelIds,
         extra: (id) => {
           const moduleId = serverModuleIdOfRailId(id)
           const module = moduleId ? serverModuleById(moduleId) : undefined
@@ -2648,23 +2643,26 @@ function main(): void {
     },
     panelItems: () => {
       const global = [NOTIFICATIONS_VIEW, operationsView, notesView]
-      return [
-        ...global,
-        ...(activeOrigin() ? sidebarViews.filter((view) => !global.includes(view)) : []),
-      ]
+      const visible = new Set(visiblePanelIds())
+      const hasOrigin = !!activeOrigin()
+      const globalViews = global.filter((view) => visible.has(view.id))
+      const contextViews = hasOrigin
+        ? sidebarViews.filter((view) => !global.includes(view) && visible.has(view.id))
+        : []
+      return [...globalViews, ...contextViews]
         .map((view, index) => {
           const count = view.status?.()?.count ?? 0
           const title = view.title()
           return {
             id: view.id,
             icon: icons[view.icon],
-            separatorBefore: index === global.length,
+            separatorBefore: globalViews.length > 0 && index === globalViews.length,
             label: count > 0 ? `${title} · ${count}` : title,
             onSelect: () => sidebar?.revealView(view.id),
           }
         })
         .concat(
-          activeOrigin()
+          hasOrigin && visible.has(serverModuleRailId('services'))
             ? [
                 {
                   id: 'services',
@@ -2676,6 +2674,17 @@ function main(): void {
               ]
             : [],
         )
+        .concat([
+          {
+            id: 'rail-customize',
+            icon: icons.SlidersHorizontalIcon,
+            separatorBefore: true,
+            label: t('rail.customize', 'Customize rail…'),
+            onSelect: () => {
+              setRailDialogOpen(true)
+            },
+          },
+        ])
     },
     unread: () => feedStore.unreadCount(),
     operations: () => ({

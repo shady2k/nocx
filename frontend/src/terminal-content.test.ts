@@ -25434,10 +25434,10 @@ describe('summoned answers return one composer and take ordered seats (nocx-7l4e
       viewOf(editor).contentDOM.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
       )
-      await vi.waitFor(() =>
-        expect(list!.querySelector('.ui-person-message')?.textContent).toContain(steer),
-      )
-      expect(list!.scrollTop + list!.clientHeight).toBeGreaterThanOrEqual(list!.scrollHeight - 2)
+      await vi.waitFor(() => {
+        expect(list!.querySelector('.ui-person-message')?.textContent).toContain(steer)
+        expect(list!.scrollTop + list!.clientHeight).toBeGreaterThanOrEqual(list!.scrollHeight - 2)
+      })
 
       // The freeze/thaw transition measures the nested surface mid-layout, so
       // the list reports a zero viewport for the length of one mutation. That

@@ -57,8 +57,9 @@ func (r *remote) start(ctx context.Context, host string, opts []ssh.ConnectOptio
 	addr := net.JoinHostPort(r.bind.Host, strconv.Itoa(r.bind.Port))
 	ln, err := lease.Listen(addr)
 	if err != nil {
+		connectionID := lease.ConnectionID()
 		_ = lease.Close()
-		return Bind{}, "", fmt.Errorf("tunnel: remote listen %s refused by server: %w: "+
+		return Bind{}, connectionID, fmt.Errorf("tunnel: remote listen %s refused by server: %w: "+
 			"the server's AllowTcpForwarding may be off, or the bind is not permitted "+
 			"by PermitListen — another address or port may work", addr, err)
 	}

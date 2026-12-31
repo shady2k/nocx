@@ -116,8 +116,9 @@ for (const theme of THEMES) {
 
       const forwardedRow = page.getByTestId('forwarded-row').filter({ hasText: forwarded })
       const failedRow = page.getByTestId('forwarded-row').filter({ hasText: failed })
-      await expect(forwardedRow).toHaveAttribute('data-state', 'forwarded')
-      await expect(failedRow).toHaveAttribute('data-state', 'failed')
+      // Stored forwards replay after SSH opens; Ports refreshes the ledger every five seconds.
+      await expect(forwardedRow).toHaveAttribute('data-state', 'forwarded', { timeout: 30_000 })
+      await expect(failedRow).toHaveAttribute('data-state', 'failed', { timeout: 30_000 })
 
       const forwardedBg = await forwardedRow.evaluate((el) => getComputedStyle(el).backgroundColor)
       const failedBg = await failedRow.evaluate((el) => getComputedStyle(el).backgroundColor)

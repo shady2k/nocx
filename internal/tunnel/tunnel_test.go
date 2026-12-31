@@ -693,6 +693,7 @@ func TestRemote_DestinationDialedLocally(t *testing.T) {
 // lease is released on the failed start.
 func TestRemote_RefusedListenSurfacesPolicyReason(t *testing.T) {
 	fc := newFakeConnector()
+	fc.setConnectionID("refused-remote-connection")
 	fc.setListen(func(addr string) (net.Listener, error) {
 		return nil, errors.New("ssh: tcpip-forward request denied by peer")
 	})
@@ -715,6 +716,9 @@ func TestRemote_RefusedListenSurfacesPolicyReason(t *testing.T) {
 	}
 	if got := tun.StopReason(); got != tunnel.StopReasonError {
 		t.Fatalf("stop reason = %q, want error", got)
+	}
+	if got := tun.ConnectionID; got != "refused-remote-connection" {
+		t.Fatalf("failed forward connection = %q, want the connection that refused the bind", got)
 	}
 	waitDone(t, tun)
 	if got := fc.conn("example.com").refCount(); got != 0 {

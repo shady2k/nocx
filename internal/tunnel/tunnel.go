@@ -287,6 +287,8 @@ func (t *Tunnel) Start(ctx context.Context, host string, opts ...ssh.ConnectOpti
 	actual, connectionID, err := impl.start(ctx, host, opts)
 	if err != nil {
 		t.mu.Lock()
+		// A failed bind still belongs to the connection that refused it.
+		t.ConnectionID = connectionID
 		t.state = StateStopped
 		t.stopReason = StopReasonError
 		t.err = err

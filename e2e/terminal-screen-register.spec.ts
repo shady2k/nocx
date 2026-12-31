@@ -250,7 +250,7 @@ test('a failed command is marked, and its status is legible in every theme', asy
     // The row keeps the terminal's ground; the failure is the rail beside its
     // output (reference pass, owner review 2026-09-15).
     const ground = await probe(page, 'ground', FAILED_ROW)
-    const terminal = await probe(page, 'tokenColour', '--terminal-background')
+    const terminal = await probe(page, 'tokenColour', '--color-canvas')
     expect(near(ground, terminal), `${theme}: failed row keeps the terminal ground`).toBe(true)
     const rail = await page
       .locator(`${FAILED_ROW} > .cmd-output`)
@@ -363,14 +363,12 @@ test('history, live terminal and composer stand on one ground in every theme', a
   const okRow = `${SETTLED}:not([data-outcome="failure"])`
   for (const theme of THEMES) {
     await setTheme(page, theme)
-    const ground = await probe(page, 'tokenColour', '--terminal-background')
+    const ground = await probe(page, 'tokenColour', '--color-canvas')
     expect(near(await probe(page, 'ground', okRow), ground), `${theme}: block row`).toBe(true)
-    // The composer is a card on the terminal-chrome role, set apart from the
-    // history ground (reference pass, owner review 2026-09-15).
-    const card = await probe(page, 'tokenColour', '--color-terminal-chrome')
+    // C4b puts the inline composer on the transcript surface.
     expect(
-      near(await probe(page, 'ground', `${COMPOSER} .ui-composer-frame`), card),
-      `${theme}: composer card`,
+      near(await probe(page, 'ground', `${COMPOSER} .ui-composer-frame`), ground),
+      `${theme}: inline composer`,
     ).toBe(true)
   }
   // A builtin that waits: the live region exists only while something runs, and
@@ -380,7 +378,7 @@ test('history, live terminal and composer stand on one ground in every theme', a
   await expect(page.locator(LIVE)).toBeVisible()
   for (const theme of THEMES) {
     await setTheme(page, theme)
-    const ground = await probe(page, 'tokenColour', '--terminal-background')
+    const ground = await probe(page, 'tokenColour', '--color-canvas')
     expect(near(await probe(page, 'ground', LIVE), ground), `${theme}: live region`).toBe(true)
   }
   await page.locator(LIVE).click()

@@ -154,12 +154,12 @@ test.describe('sidebar resize (nocx-qmcu)', () => {
       appendFileSync(join(repo.root, LONG_NAME), 'line2\nline3\nline4\n')
       await expect(page.locator(UNSTAGED).locator(ROW)).toHaveCount(1, { timeout: 20_000 })
 
-      // At the default 240px the name is clipped — the defect this exists for.
-      await expect.poll(() => sidebarWidth(page)).toBe(240)
+      // At the default 304px the name is clipped — the defect this exists for.
+      await expect.poll(() => sidebarWidth(page)).toBe(304)
       const before = await nameBox(page)
       expect(before.scroll).toBeGreaterThan(before.client)
 
-      // Drag the handle 280px right: 240 → 520.
+      // Drag the handle 280px right: 304 → 520.
       await dragHandle(page, 280)
       await expect.poll(() => sidebarWidth(page)).toBeGreaterThan(400)
 
@@ -199,11 +199,11 @@ test.describe('sidebar resize (nocx-qmcu)', () => {
     // panel narrows. The key's physical direction is unchanged — what changed
     // is which side of the separator the panel is on (nocx-crjft).
     await page.keyboard.press('ArrowRight')
-    await expect.poll(() => sidebarWidth(page)).toBe(232)
-    await expect.poll(() => persistedWidth(backend)).toBe(232)
+    await expect.poll(() => sidebarWidth(page)).toBe(296)
+    await expect.poll(() => persistedWidth(backend)).toBe(296)
 
     await page.keyboard.press('ArrowRight')
-    await expect.poll(() => sidebarWidth(page)).toBe(224)
+    await expect.poll(() => sidebarWidth(page)).toBe(288)
 
     await page.keyboard.press('Home')
     await expect.poll(() => sidebarWidth(page)).toBe(200)
@@ -217,10 +217,10 @@ test.describe('sidebar resize (nocx-qmcu)', () => {
       await page.goto('/')
       await openGitPanel(page, repo)
 
-      // Resize by a single deterministic drag: 240 → 480. (Discrete arrow
+      // Resize by a single deterministic drag: 304 → 480. (Discrete arrow
       // steps accumulate into a flake — the keyboard test above already
       // proves per-step commits; this test's subject is persistence.)
-      await dragHandle(page, 240)
+      await dragHandle(page, 176)
       await expect.poll(() => sidebarWidth(page)).toBe(480)
 
       // The write must land in the durable store before the restart, or

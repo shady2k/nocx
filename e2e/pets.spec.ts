@@ -1,4 +1,4 @@
-import { test, expect, promptReady, settingsReady } from './harness'
+import { test, expect, promptReady, settingsReady, enablePets, resolveBackend } from './harness'
 
 // The pet, end to end (nocx-q4qeh.1).
 //
@@ -33,6 +33,7 @@ async function run(page: import('./harness').Page, command: string): Promise<voi
 test('a pet arrives and stands on a finished command block', async ({ page }) => {
   await page.goto('/')
   await promptReady(page)
+  await enablePets(await resolveBackend(page))
 
   await expect(page.locator(LAYER)).toBeAttached()
   await run(page, 'echo hello')
@@ -80,6 +81,7 @@ test('a command that succeeds is answered, and one that fails is answered differ
 }) => {
   await page.goto('/')
   await promptReady(page)
+  await enablePets(await resolveBackend(page))
 
   // `data-answer`, not `data-doing`. The reaction is a blink — four frames of
   // a once drawing — and one owed from mid-air is not given until the animal
@@ -112,6 +114,7 @@ test('a command that succeeds is answered, and one that fails is answered differ
 test('while a command is running the pet settles down and watches it', async ({ page }) => {
   await page.goto('/')
   await promptReady(page)
+  await enablePets(await resolveBackend(page))
 
   await run(page, SLOW)
 
@@ -133,20 +136,20 @@ test('while a command is running the pet settles down and watches it', async ({ 
   }
 })
 
-test('switching pets off in Settings takes the animal away, and back on returns it', async ({
-  page,
-}) => {
+test('the pet is off by default and follows the Settings toggle', async ({ page }) => {
   await page.goto('/')
   await promptReady(page)
-  await expect(page.locator(LAYER)).toBeAttached()
+  await expect(page.locator(LAYER)).toHaveCount(0)
 
-  await page.getByRole('button', { name: 'Settings', exact: true }).click()
+  await page.keyboard.press('ControlOrMeta+,')
   await settingsReady(page)
   // The rail renders one section at a time, so the row does not exist until
   // its section is chosen.
   await page.getByText('Pets', { exact: false }).first().click()
   const toggle = page.locator('[data-key="pets.enabled"] input[type="checkbox"]')
-  await expect(toggle).toBeChecked()
+  await expect(toggle).not.toBeChecked()
+  await toggle.check()
+  await expect(page.locator(LAYER)).toBeAttached()
 
   await toggle.uncheck()
   // Off means gone from the document, not merely hidden: a decoration
@@ -160,6 +163,7 @@ test('switching pets off in Settings takes the animal away, and back on returns 
 test('the pet belongs to the window, not to a tab', async ({ page }) => {
   await page.goto('/')
   await promptReady(page)
+  await enablePets(await resolveBackend(page))
   await expect(page.locator(LAYER)).toHaveCount(1)
 
   // It hangs from the application shell, above the panes, so a tab that goes

@@ -44,6 +44,7 @@ import {
   standalone as base,
   VaultBackend,
   bindResolvableEndpoint,
+  enablePets,
   promptReady,
   type BackendEndpoint,
   type DisposableRoot,
@@ -211,6 +212,7 @@ test.describe('the third state sits in the pane as a band (nocx-xn63t.6.36)', ()
     const home: DisposableRoot = { root: mkdtempSync(join(tmpdir(), 'nocx-notice-band-')) }
     backend = new VaultBackend(serverBin(), home)
     endpoint = await backend.start()
+    await enablePets(endpoint)
     context = await browser.newContext({
       baseURL: readStand().baseURL,
       viewport: { width: 1280, height: 800 },

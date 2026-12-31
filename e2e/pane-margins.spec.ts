@@ -242,20 +242,10 @@ test('the gutter is one cell and half a row at two font scales', async ({ page }
   })
 })
 
-/** The composer card's inset from the pane's content box: the 24 px gutter the
- *  pane's text had before the one-cell change (`--space-6`), less the card's
- *  12 px padding and its 1 px border. Fixed numbers, never the cell metric. */
-const CARD_INSET = 11
+const COMPOSER_INSET = 24
 
-test("the composer's card keeps its own fixed inset at two font scales", async ({ page }) => {
-  // A CARD IS NOT A ROW (ADR-my0wd0za). ADR-92zzg2y2 carried the composer
-  // along on a consequence the owner never decided — the card spanned the pane
-  // and paid the one-cell gutter as its inline padding — and the geometry from
-  // before that change is restored: the card is inset from the pane by the 24
-  // px the pane's text used to start at, less its own padding and border, and
-  // its padding is 12 px. Because those are spacing-scale numbers and not the
-  // published cell metric, the card sits in exactly the same place at every
-  // font scale: the two cell metrics below stand in for two of them.
+test('the inline composer keeps the C4b inset at two font scales', async ({ page }) => {
+  // The C4b divider and editor share a 24px inset at any cell size.
   await page.setViewportSize({ width: 1280, height: 800 })
   await page.goto('/')
   await promptReady(page)
@@ -298,17 +288,18 @@ test("the composer's card keeps its own fixed inset at two font scales", async (
       const m = await at(cellWidth, cellHeight)
       const said = `${spoken}: ${JSON.stringify(m)}`
       // STRICTLY INSIDE, BY ITS OWN INSET, ON BOTH SIDES.
-      expect(Math.abs(m.left - CARD_INSET), `${said} — the card's left inset`).toBeLessThanOrEqual(
-        1,
-      )
       expect(
-        Math.abs(m.right - CARD_INSET),
+        Math.abs(m.left - COMPOSER_INSET),
+        `${said} — the card's left inset`,
+      ).toBeLessThanOrEqual(1)
+      expect(
+        Math.abs(m.right - COMPOSER_INSET),
         `${said} — the card's right inset`,
       ).toBeLessThanOrEqual(1)
       expect(m.left, `${said} — the card is inside the pane's left edge`).toBeGreaterThan(0)
       expect(m.right, `${said} — and inside its right edge`).toBeGreaterThan(0)
-      expect(m.margin, `${said} — the card's side margin`).toBe('11px')
-      expect(m.padding, `${said} — the card's own padding`).toBe('12px')
+      expect(m.margin, `${said} — the card's side margin`).toBe('24px')
+      expect(m.padding, `${said} — the card's own padding`).toBe('0px')
       readings.push({ spoken, ...m })
     }
     // AND IT DID NOT MOVE WITH THE GUTTER. The cell metric changed by 5 px

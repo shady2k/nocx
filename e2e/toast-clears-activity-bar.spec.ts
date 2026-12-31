@@ -1,4 +1,4 @@
-/** A transient toast must not cover the persistent Settings control. */
+/** A transient toast must not cover the persistent Commands control. */
 import { appReadyForInput, test, expect, promptReady } from './harness'
 import { createRepo, cleanupRepo, shellQuote } from './git-fixture'
 
@@ -7,7 +7,6 @@ const VIEW_GIT = '.shell-context-bar button:has-text("Git")'
 const BRANCH = '[data-testid="git-branch"]'
 const COPY_BRANCH = '[data-testid="git-copy-branch"]'
 const TOAST = '.ui-toast'
-const SETTINGS = '#tabbar button[aria-label="Settings"]'
 
 test('a toast does not cover shell navigation (nocx-nbxm6)', async ({ page }) => {
   const repo = createRepo({ file: 'a.txt' })
@@ -39,11 +38,11 @@ test('a toast does not cover shell navigation (nocx-nbxm6)', async ({ page }) =>
     await expect(toast).toBeVisible({ timeout: 10_000 })
 
     const toastBox = await toast.boundingBox()
-    const settingsBox = await page.locator(SETTINGS).boundingBox()
+    const commandsBox = await page.getByRole('button', { name: /^Commands/ }).boundingBox()
     expect(toastBox).not.toBeNull()
-    expect(settingsBox).not.toBeNull()
+    expect(commandsBox).not.toBeNull()
 
-    expect(toastBox!.y).toBeGreaterThanOrEqual(settingsBox!.y + settingsBox!.height)
+    expect(toastBox!.y).toBeGreaterThanOrEqual(commandsBox!.y + commandsBox!.height)
   } finally {
     cleanupRepo(repo)
   }

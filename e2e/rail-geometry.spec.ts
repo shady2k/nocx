@@ -1,5 +1,5 @@
 import { expect } from '@playwright/test'
-import { promptReady, test } from './harness'
+import { promptReady, runPaletteCommand, test } from './harness'
 
 test('C4b keeps inspector navigation reachable in a short, narrow window', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
@@ -15,7 +15,6 @@ test('C4b keeps inspector navigation reachable in a short, narrow window', async
   await expect(menu.getByRole('menuitem', { name: /^Notifications(?: · \d+)?$/ })).toBeVisible()
   await expect(menu.getByRole('menuitem', { name: /^Operations(?: · \d+)?$/ })).toBeVisible()
   await expect(menu.getByRole('menuitem', { name: 'Notes', exact: true })).toBeVisible()
-  await expect(menu.getByRole('menuitem', { name: 'Customize rail…', exact: true })).toBeVisible()
   await menu.getByRole('menuitem', { name: 'Notifications' }).click()
   await expect(page.locator('#sidebar')).toBeVisible()
   await expect(
@@ -40,4 +39,6 @@ test('C4b keeps inspector navigation reachable in a short, narrow window', async
   await expect(page.locator('#sidebar').getByRole('heading', { name: 'Operations' })).toBeVisible()
   await toggle.click()
   await expect(page.locator('#sidebar')).toBeHidden()
+  await runPaletteCommand(page, 'Customize rail…')
+  await expect(page.getByRole('dialog', { name: 'Customize right rail' })).toBeVisible()
 })

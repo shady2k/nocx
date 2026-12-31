@@ -2474,6 +2474,12 @@ function main(): void {
           label: t('rail.customize', 'Customize rail…'),
           run: () => setRailDialogOpen(true),
         },
+        ...SERVER_MODULES.map((module) => ({
+          id: `__server_module_${module.id}__`,
+          kind: 'command' as const,
+          label: module.title(),
+          run: () => openServerModule(module.id),
+        })),
         ...(remoteReconnectTargets().length > 0
           ? [
               {

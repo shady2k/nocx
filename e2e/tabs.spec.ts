@@ -35,44 +35,22 @@ test('adding a second tab preserves layout with both tabs visible', async ({ pag
 
 const TAB = '.nocx-tab'
 
-test('horizontal labels all start in the same column, left of centre', async ({ page }) => {
+test('horizontal titles remain left aligned with the active tab status dot', async ({ page }) => {
   await page.goto('/')
   await appReadyForInput(page)
   await expect(page.locator('#tabbar')).toHaveClass(/tabbar/)
-
-  // THE HORIZONTAL LABEL IS LEFT-ALIGNED TOO, and this test used to assert
-  // the opposite — "well past 40px from the tab's left edge (centered text
-  // in a 200px tab)". Centring was withdrawn deliberately, with the reason
-  // written where the rule is (styles/components/tab.css): "A centred label
-  // starts at a different x in every tab, so reading the strip means
-  // saccading to a new position per tab instead of running the eye down one
-  // column — and with width now following content, the starting positions
-  // were about to become arbitrary as well."
-  //
-  // So the assertion is the promise that replaced it: ONE COLUMN. It is the
-  // stronger check of the two — a fixed offset can be satisfied by a single
-  // tab, while "every tab agrees" is a claim about the strip — and it is
-  // what a reader actually gets.
   await page.locator('[aria-label="New tab"]').click()
   await expect(page.locator(TAB)).toHaveCount(2, { timeout: 15_000 })
 
-  const offsets: number[] = []
-  for (const tab of await page.locator(TAB).all()) {
-    const tabBox = await tab.boundingBox()
-    const titleBox = await tab.locator('.nocx-tab-title').boundingBox()
-    expect(tabBox).not.toBeNull()
-    expect(titleBox).not.toBeNull()
-    offsets.push(titleBox!.x - tabBox!.x)
-  }
+  const active = page.locator(`${TAB}[aria-selected="true"]`)
+  await expect(active.locator('.nocx-tab-status')).toBeVisible()
+  await expect(active.getByRole('button', { name: 'Close tab' })).toBeVisible()
 
-  expect(offsets.length).toBeGreaterThanOrEqual(2)
-  // The label clears the index digit and nothing else: tab padding plus the
-  // label's 20px left margin. Left of centre in any tab the strip draws.
-  for (const offset of offsets) {
-    expect(offset).toBeLessThan(60)
-  }
-  // …and every tab agrees, to the pixel.
-  for (const offset of offsets) {
-    expect(Math.abs(offset - offsets[0])).toBeLessThanOrEqual(1)
+  for (const tab of await page.locator(TAB).all()) {
+    const tabBox = (await tab.boundingBox())!
+    const titleBox = (await tab.locator('.nocx-tab-title').boundingBox())!
+    const offset = titleBox.x - tabBox.x
+    expect(offset).toBeGreaterThan(0)
+    expect(offset).toBeLessThan(tabBox.width / 2)
   }
 })

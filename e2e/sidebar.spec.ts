@@ -1,4 +1,11 @@
-import { test, expect, promptReady, showSidebarView, openPanelFromC4b } from './harness'
+import {
+  test,
+  expect,
+  promptReady,
+  showSidebarView,
+  openPanelFromC4b,
+  runPaletteCommand,
+} from './harness'
 
 test('the shell separates panel navigation from terminal actions', async ({ page }) => {
   await page.goto('/')
@@ -15,7 +22,7 @@ test('the shell separates panel navigation from terminal actions', async ({ page
   }
   await expect(menu.getByRole('menuitem', { name: 'Settings', exact: true })).toHaveCount(0)
   await page.keyboard.press('Escape')
-  await expect(page.getByRole('button', { name: 'Settings', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: /^Commands/ })).toBeVisible()
 })
 
 test('the inspector toggle collapses and restores the selected view', async ({ page }) => {
@@ -34,10 +41,9 @@ test('the inspector toggle collapses and restores the selected view', async ({ p
 test('Settings can be reached and opened with the keyboard', async ({ page }) => {
   await page.goto('/')
   await promptReady(page)
-  const settings = page.getByRole('button', { name: 'Settings', exact: true })
-  await expect(settings).not.toHaveAttribute('tabindex', '-1')
-  await settings.focus()
-  await expect(settings).toBeFocused()
+  await page.keyboard.press('ControlOrMeta+k')
+  await page.locator('.quick-connect__search input').fill('Settings')
+  await expect(page.getByRole('option', { name: 'Settings Command', exact: true })).toBeVisible()
   await page.keyboard.press('Enter')
   await expect(page.locator('.ui-grouped-nav')).toBeVisible()
 })
@@ -52,13 +58,15 @@ test('the Panels menu only offers enabled panels and opens the selected inspecto
   const dialog = page.getByRole('dialog', { name: 'Customize right rail' })
   const panel = page.locator('#sidebar')
   try {
-    await openPanelFromC4b(page, 'rail-customize')
+    await runPaletteCommand(page, 'Customize rail…')
     for (const toggle of await dialog.getByRole('switch').all()) await toggle.uncheck()
     await dialog.getByRole('button', { name: 'Save', exact: true }).click()
 
     await panels.click()
-    await expect(menu.getByRole('menuitem')).toHaveCount(1)
-    await menu.locator('[data-item-id="rail-customize"]').click()
+    await expect(menu.locator('[data-item-id="notes"]')).toHaveCount(0)
+    await expect(menu.locator('[data-item-id="notifications"]')).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await runPaletteCommand(page, 'Customize rail…')
     await dialog.locator('[data-rail-row="notes"]').getByRole('switch').check()
     await dialog.getByRole('button', { name: 'Save', exact: true }).click()
 
@@ -67,7 +75,7 @@ test('the Panels menu only offers enabled panels and opens the selected inspecto
     await expect(panel).toHaveAttribute('data-active-view', 'notes')
   } finally {
     if (await menu.isVisible()) await page.keyboard.press('Escape')
-    if (!(await dialog.isVisible())) await openPanelFromC4b(page, 'rail-customize')
+    if (!(await dialog.isVisible())) await runPaletteCommand(page, 'Customize rail…')
     const reset = dialog.getByRole('button', { name: 'Reset to default' })
     if (await reset.isEnabled()) await reset.click()
     await dialog.getByRole('button', { name: 'Save', exact: true }).click()

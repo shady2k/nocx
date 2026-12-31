@@ -23,7 +23,7 @@ test('a working title shows a full round indicator from its first layout', async
   await promptReady(page)
   const tab = page.locator('.nocx-tab').first()
   const mark = tab.locator('.nocx-tab-status')
-  await expect(mark).toHaveCSS('width', '0px')
+  await expect(mark).toHaveCSS('width', '8px')
   // Observe the first layout, not the eventual size after a width transition.
   // The rotating border used to start as a narrow ellipse and resize the tab
   // on each frame just as the program began writing.
@@ -74,7 +74,7 @@ test('a working title shows a full round indicator from its first layout', async
     await page.keyboard.press('Control+c')
   }
   await promptReady(page)
-  await expect(mark).toHaveCSS('width', '0px')
+  await expect(mark).toHaveCSS('width', '8px')
 })
 
 test('a title a program sets goes back to the directory when the command ends', async ({

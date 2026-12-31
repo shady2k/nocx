@@ -6,6 +6,8 @@ import {
   appReadyForInput,
   bindEndpoint,
   promptReady,
+  openContextTool,
+  runPaletteCommand,
   standalone as test,
   VaultBackend,
 } from './harness'
@@ -67,15 +69,12 @@ test('Services keeps its host when switching tabs and leaves the terminal alive'
     await page.locator('.quick-connect__search input').fill('panel-host')
     await expect(page.locator('.quick-connect__item', { hasText: 'panel-host' })).toBeVisible()
     await page.keyboard.press('Enter')
-    // The rail's Services launcher IS the entry point (nocx-y5jx1): no hub,
-    // no popover — the button on the rail opens the panel's tab for the host
-    // the active SSH terminal speaks for.
+    // Services in the workspace toolbar opens for the active SSH terminal.
     const terminal = page.locator('.nocx-tab[aria-selected="true"]')
     await expect(terminal).toContainText('panel-host')
     await expect(page.locator('.pane.active')).toHaveAttribute('data-session-id', /.+/)
     const terminalId = await terminal.getAttribute('data-pane-id')
-    const services = page.locator('[data-server-module="services"]')
-    await services.click()
+    await openContextTool(page, 'Services')
     const panel = page.locator('[data-server-panel]')
     // The way back to the terminal is the Page HEADER's action (ALX-3237) and
     // it is the only one: the install offer answers «Download and open» and
@@ -100,14 +99,14 @@ test('Services keeps its host when switching tabs and leaves the terminal alive'
     // every other state uses, so the panel's identity is unchanged.
     await expect(panel).toContainText('Install Server Panel component')
     await expect(panel).toContainText('Download and open')
-    // A SECOND click on the rail's Services button while the panel tab is in
+    // Opening Services again from Commands while the panel tab is in
     // front must focus THAT tab, not ask the window's local machine (ALX-3495:
     // the panel answered no origin, so the click opened `Services · This
     // machine` beside the tab the person was looking at).
     const panelTabId = await page
       .locator('.nocx-tab[aria-selected="true"]')
       .getAttribute('data-pane-id')
-    await page.locator('[data-server-module="services"]').click()
+    await runPaletteCommand(page, 'Services')
     await expect(page.getByRole('tab', { name: /Services/ })).toHaveCount(1)
     await expect(page.locator('.nocx-tab[aria-selected="true"]')).toHaveAttribute(
       'data-pane-id',
@@ -126,12 +125,12 @@ test('Services keeps its host when switching tabs and leaves the terminal alive'
     )
 
     // ── ANOTHER MODULE FROM THE SAME PANEL TAB IS FOR THAT TAB'S HOST ────
-    // The rail's eighteen module rows open their module for the host the
+    // Commands opens a module for the host the
     // panel in front is bound to (nocx-e6kmg.9, the whole catalogue's half of
-    // ALX-3495). Without the origin, Docker clicked from `Services · host`
+    // ALX-3495). Without the origin, opening Docker from `Services · host`
     // read the panel as a tab that speaks for no machine and opened
     // `Docker · This machine`.
-    await page.locator('[data-server-module="docker"]').click()
+    await runPaletteCommand(page, 'Docker')
     await expect(page.getByRole('tab', { name: /Docker/ })).toHaveCount(1)
     await expect(page.locator('.nocx-tab[aria-selected="true"]')).toContainText(
       `Docker · ${sshd.host}`,
@@ -147,7 +146,7 @@ test('Services keeps its host when switching tabs and leaves the terminal alive'
     const dockerTabId = await page
       .locator('.nocx-tab[aria-selected="true"]')
       .getAttribute('data-pane-id')
-    await page.locator('[data-server-module="docker"]').click()
+    await runPaletteCommand(page, 'Docker')
     await expect(page.getByRole('tab', { name: /Docker/ })).toHaveCount(1)
     await expect(page.locator('.nocx-tab[aria-selected="true"]')).toHaveAttribute(
       'data-pane-id',
@@ -195,7 +194,7 @@ test('Services keeps its host when switching tabs and leaves the terminal alive'
     // The tab is selected before its SSH session exists. Hold the real open
     // request so the click is made in that interval on a healthy WebSocket.
     await expect.poll(() => sendOpen).toBeDefined()
-    await services.click()
+    await runPaletteCommand(page, 'Services')
     await expect(page.getByRole('tab', { name: /Services/ })).toHaveCount(1)
     await expect(terminal).toHaveAttribute('data-pane-id', secondTerminalId!)
     await expect(
@@ -206,7 +205,7 @@ test('Services keeps its host when switching tabs and leaves the terminal alive'
     const secondTerminal = page.locator('.pane.active')
     await expect(secondTerminal).toHaveAttribute('data-session-id', /.+/)
     const secondSessionId = await secondTerminal.getAttribute('data-session-id')
-    await services.click()
+    await runPaletteCommand(page, 'Services')
     await expect(page.getByRole('tab', { name: /Services/ })).toHaveCount(2)
     await expect(page.locator('.pane.active [data-server-panel]')).toHaveAttribute(
       'data-session-id',
@@ -254,7 +253,7 @@ test('Services keeps its host when switching tabs and leaves the terminal alive'
     await expect(selectedTab).toContainText('Settings')
 
     disconnectOnOpen = true
-    await services.click()
+    await runPaletteCommand(page, 'Services')
     await expect.poll(() => interruptedOpen).toBe(true)
     await expect(
       page.getByText(

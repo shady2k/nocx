@@ -71,6 +71,50 @@
   align-items: start;
   min-height: var(--terminal-composer-control-size);
 }
+.ui-composer-frame__field:has(> .ui-composer-frame__target) {
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+}
+.ui-composer-frame__target {
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  min-width: 0;
+  max-width: 24ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-family-mono);
+  font-size: var(--font-size-xs);
+  line-height: var(--terminal-ui-line-height);
+  color: var(--color-text-muted);
+  -webkit-user-select: none;
+  user-select: none;
+}
+.ui-composer-frame__target-tier {
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  flex: none;
+}
+.ui-composer-frame__target[data-target-tier='prod'] .ui-composer-frame__target-tier {
+  color: var(--color-warning);
+}
+.ui-composer-frame__target[data-target-tier='stage'] .ui-composer-frame__target-tier,
+.ui-composer-frame__target[data-target-tier='ssh'] .ui-composer-frame__target-tier {
+  color: var(--color-accent);
+}
+.ui-composer-frame__target[data-target-tier='local'] .ui-composer-frame__target-tier {
+  color: var(--color-text-muted);
+}
+.ui-composer-frame__target-sep {
+  color: var(--color-text-dim);
+  flex: none;
+}
+.ui-composer-frame__target-host {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--color-text-muted);
+}
 .ui-composer-frame__editor {
   min-width: 0;
   align-self: center;
@@ -126,10 +170,12 @@
    124px pane the three columns and their gaps left the editor zero pixels and
    pushed the submit button outside the card. */
 @container (max-width: 240px) {
-  .ui-composer-frame__field {
+  .ui-composer-frame__field,
+  .ui-composer-frame__field:has(> .ui-composer-frame__target) {
     grid-template-columns: minmax(0, 1fr) auto;
     gap: var(--space-1);
   }
+  .ui-composer-frame__target,
   .ui-composer-frame__submit {
     display: none;
   }

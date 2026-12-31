@@ -2166,3 +2166,76 @@ describe('Server Panel uses the existing approval prompt', () => {
     expect(drawn).toContain('stdinSha256')
   })
 })
+
+describe('AgentApprovalPrompt — C4b explicit target label (nocx-zdme4.4)', () => {
+  afterEach(cleanup)
+
+  const TARGET_ASK: AgentApprovalRequested = {
+    ...POLICY_ASK,
+    tool: 'session.read',
+    arguments: `{"sessionId":"${SID}"}`,
+    resource: { kind: 'session', id: SID },
+  }
+
+  it('renders LOCAL badge for a local pane without changing the Host fact row', () => {
+    const view = renderPrompt({
+      ask: TARGET_ASK,
+      sessionWhere: () => ({
+        tab: '~/repo',
+        machine: '',
+        cwd: '/home/dev/repo',
+        cwdVerified: true,
+      }),
+    })
+    const target = view.container.querySelector<HTMLElement>('[data-approval-target]')
+    expect(target?.dataset.targetTier).toBe('local')
+    expect(target?.textContent?.trim()).toBe('LOCAL')
+    expect(rows(view.container)[0]).toEqual(['Host', 'this machine'])
+  })
+
+  it('renders PROD badge and host for a production remote pane', () => {
+    const view = renderPrompt({
+      ask: TARGET_ASK,
+      sessionWhere: () => ({
+        tab: 'prod-eu-1',
+        machine: 'ops@prod-eu-1.example.com',
+        cwd: '/srv/atlas',
+        cwdVerified: true,
+      }),
+    })
+    const target = view.container.querySelector<HTMLElement>('[data-approval-target]')
+    expect(target?.dataset.targetTier).toBe('prod')
+    expect(target?.textContent?.trim()).toBe('PROD · ops@prod-eu-1.example.com')
+    expect(rows(view.container)[0]).toEqual(['Host', 'ops@prod-eu-1.example.com'])
+  })
+
+  it('renders STAGE badge and host for a staging remote pane', () => {
+    const view = renderPrompt({
+      ask: TARGET_ASK,
+      sessionWhere: () => ({
+        tab: 'stage',
+        machine: 'dev@stage-01.internal',
+        cwd: '/srv/app',
+        cwdVerified: true,
+      }),
+    })
+    const target = view.container.querySelector<HTMLElement>('[data-approval-target]')
+    expect(target?.dataset.targetTier).toBe('stage')
+    expect(target?.textContent?.trim()).toBe('STAGE · dev@stage-01.internal')
+  })
+
+  it('renders SSH badge and host for an unrecognized remote host', () => {
+    const view = renderPrompt({
+      ask: TARGET_ASK,
+      sessionWhere: () => ({
+        tab: 'build-02',
+        machine: 'dev@build-02',
+        cwd: '/home/dev',
+        cwdVerified: true,
+      }),
+    })
+    const target = view.container.querySelector<HTMLElement>('[data-approval-target]')
+    expect(target?.dataset.targetTier).toBe('ssh')
+    expect(target?.textContent?.trim()).toBe('SSH · dev@build-02')
+  })
+})

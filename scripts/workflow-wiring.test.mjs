@@ -565,6 +565,10 @@ test('a Nightly lost to a missing hosted runner re-dispatches instead of publish
     /REBUILD_SAME_SHA: \$\{\{ github\.event_name == 'workflow_dispatch' && inputs\['rebuild-same-sha'\] \}\}/,
   )
   assert.match(nightly.prepare, /proofOnly: process\.env\.PROOF_ONLY === 'true'/)
+  assert.match(nightly.prepare, /actions: read/)
+  assert.match(nightly.prepare, /checks: read/)
+  assert.match(nightly.prepare, /readRunRecord\(\{/)
+  assert.match(nightly.prepare, /previousRun,/)
   assert.match(nightly.prepare, /rebuildSameSha/)
   for (const leg of ['prove-linux', 'prove-macos']) {
     assert.match(

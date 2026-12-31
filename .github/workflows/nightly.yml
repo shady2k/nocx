@@ -44,8 +44,11 @@ concurrency:
 jobs:
   prepare:
     # Reading the pull request behind a commit needs `pull-requests: read`;
-    # naming one permission here sets every unnamed one to none.
+    # confirming a cancelled proof for `rebuild-same-sha` needs `actions: read`
+    # and `checks: read`. Naming one permission here sets every unnamed one to none.
     permissions:
+      actions: read
+      checks: read
       contents: read
       pull-requests: read
     # `proof-only` reads no plan: it proves what is published now, and a plan
@@ -89,6 +92,7 @@ jobs:
           import { execFileSync } from 'node:child_process';
           import { appendFileSync, readFileSync } from 'node:fs';
           import { prepare, authorize, releaseKeys, verifyFile, nightlyCommit } from './scripts/publish-nightly.mjs';
+          import { readRunRecord } from './scripts/nightly-runner-retry.mjs';
           const rebuildSameSha = process.env.REBUILD_SAME_SHA === 'true';
           authorize({ ref: process.env.GITHUB_REF, dryRun: process.env.DRY_RUN === 'true', linuxOnly: process.env.LINUX_ONLY === 'true', proofOnly: process.env.PROOF_ONLY === 'true', rebuildSameSha });
           if (process.env.INIT_DARWIN_HELPER_STORE === 'true' &&
@@ -101,6 +105,8 @@ jobs:
           const last = releases.find(r => r.tag_name === 'nightly' && r.prerelease && !r.draft);
           let previous = null;
           let previousVersion = null;
+          let previousRunId = null;
+          let previousRunAttempt = null;
           if (last) {
             gh(['release', 'download', 'nightly', '--pattern', 'nightly.json*', '--dir', 'previous-nightly']);
             // The signed provenance is the only thing this step believes about
@@ -110,6 +116,8 @@ jobs:
             const prev = verifyFile('previous-nightly', 'nightly.json', releaseKeys('internal/update/keyring.go'));
             previous = prev.sha;
             previousVersion = prev.version;
+            previousRunId = prev.runId;
+            previousRunAttempt = prev.runAttempt;
             if (git(['rev-parse', 'nightly^{commit}']) !== previous) throw Error('nightly tag differs from signed provenance');
           }
           // A rewritten main is not a publishable successor.
@@ -131,6 +139,15 @@ jobs:
           // an absent milestone, and a value that is present but unreadable
           // fails the plan instead of publishing nothing for ever.
           const milestoneConfig = JSON.parse(readFileSync('scripts/tracker/milestones.json', 'utf8'));
+          let previousRun = null;
+          if (previous === sha && rebuildSameSha) {
+            if (!previousRunId) throw Error('previous nightly provenance has no runId');
+            previousRun = readRunRecord({
+              runId: previousRunId,
+              runAttempt: previousRunAttempt,
+              repo: process.env.GH_REPO,
+            });
+          }
           const plan = prepare({
             sha,
             previous,
@@ -140,6 +157,7 @@ jobs:
             milestone: milestoneConfig.currentMilestone,
             milestoneLabels: milestoneConfig.milestoneLabels,
             rebuildSameSha,
+            previousRun,
           });
           // The tag is NOT decided here: its suffix is the build's own signed
           // instant, which release-build chooses and signs (nocx-vh2hr.1.17).

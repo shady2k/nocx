@@ -255,6 +255,21 @@ test('the run record reads annotations for cancelled jobs only, and fails closed
   ])
   assert.equal(retryPlan({ ...record, ...scheduled, depth: 0 }).action, 'retry')
 
+  // When runAttempt is provided, the reader queries that exact attempt's jobs.
+  const attemptPaths = []
+  readRunRecord({
+    runId: 48080423529,
+    runAttempt: 2,
+    repo: 'shady2k/nocx',
+    api: (path) => {
+      attemptPaths.push(path)
+      return path.includes('/jobs?') ? [{ total_count: 0, jobs: [] }] : [[]]
+    },
+  })
+  assert.deepEqual(attemptPaths, [
+    'repos/shady2k/nocx/actions/runs/48080423529/attempts/2/jobs?per_page=100',
+  ])
+
   // An unreadable annotation is not a licence to retry: the decision needs the
   // reason, and "could not read it" is not the reason. The failure is asserted
   // through the call being MADE — a mock that never reaches the annotations

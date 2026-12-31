@@ -1082,9 +1082,86 @@ test('prepare distinguishes moved, unchanged, and supporting-only commits', () =
   }
   assert.equal(prepare({ ...base, files: ['main.go'] }).moved, true)
   assert.equal(prepare({ ...base, previous: base.sha, files: [] }).moved, false)
+  const unpromotableRun = {
+    jobs: [
+      { id: 1, name: 'publish', conclusion: 'success', steps: [{}] },
+      { id: 2, name: 'prove-linux', conclusion: 'success', steps: [{}] },
+      { id: 3, name: 'prove-macos', conclusion: 'cancelled', steps: [] },
+    ],
+    annotations: {
+      3: [
+        {
+          annotation_level: 'failure',
+          message: 'The job was not acquired by Runner of type hosted even after multiple attempts',
+        },
+      ],
+    },
+  }
+  const greenRun = {
+    jobs: [
+      { id: 1, name: 'publish', conclusion: 'success', steps: [{}] },
+      { id: 2, name: 'prove-linux', conclusion: 'success', steps: [{}] },
+      { id: 3, name: 'prove-macos', conclusion: 'success', steps: [{}] },
+    ],
+    annotations: {},
+  }
   assert.equal(
-    prepare({ ...base, previous: base.sha, files: [], rebuildSameSha: true }).moved,
+    prepare({
+      ...base,
+      previous: base.sha,
+      files: [],
+      rebuildSameSha: true,
+      previousRun: unpromotableRun,
+    }).moved,
     true,
+  )
+  // Already-green/promotable nightly must be refused (ADR-q73s03vn)
+  assert.throws(
+    () =>
+      prepare({
+        ...base,
+        previous: base.sha,
+        files: [],
+        rebuildSameSha: true,
+        previousRun: greenRun,
+      }),
+    /not confirmed unpromotable/,
+  )
+  // Missing run record must fail closed
+  assert.throws(
+    () => prepare({ ...base, previous: base.sha, files: [], rebuildSameSha: true }),
+    /workflow run record is missing/,
+  )
+  // Human cancellation (no runner-shortage annotation) must be refused
+  assert.throws(
+    () =>
+      prepare({
+        ...base,
+        previous: base.sha,
+        files: [],
+        rebuildSameSha: true,
+        previousRun: { ...unpromotableRun, annotations: {} },
+      }),
+    /not confirmed unpromotable/,
+  )
+  // Real failure alongside shortage must be refused
+  assert.throws(
+    () =>
+      prepare({
+        ...base,
+        previous: base.sha,
+        files: [],
+        rebuildSameSha: true,
+        previousRun: {
+          ...unpromotableRun,
+          jobs: [
+            { id: 1, name: 'publish', conclusion: 'success', steps: [{}] },
+            { id: 2, name: 'prove-linux', conclusion: 'failure', steps: [{}] },
+            { id: 3, name: 'prove-macos', conclusion: 'cancelled', steps: [] },
+          ],
+        },
+      }),
+    /not confirmed unpromotable/,
   )
   // rebuild-same-sha does not override the product predicate when main moved,
   // and fails loudly instead of exiting green as a no-op

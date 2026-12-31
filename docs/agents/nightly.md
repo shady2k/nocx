@@ -80,11 +80,17 @@ gh workflow run nightly.yml --ref main -f dry-run=false -f linux-only=false -f r
 `rebuild-same-sha` is refused off `main`, with `dry-run=true`, with
 `linux-only=true`, or with `proof-only=true` (that combination still enters
 `prepare` so `authorize()` rejects it before either proof job runs), and still
-enforces the milestone and channel-version floor. Because `rebuild-same-sha`
-targets the exact published SHA, if `main` has already moved past it with only
-non-product changes (or no release can be built), `prepare` fails loudly
-instead of exiting green as a no-op; wait for a product change or the version's
-release notes on `main` to trigger a normal nightly.
+enforces the milestone and channel-version floor. Under
+[ADR-q73s03vn](../decisions/q73s03vn-same-sha-nightly-rebuild-requires-a-confirmed-cancelled-proof.md),
+when `main` is still at the exact published SHA, `prepare` reads the previous
+nightly's workflow run record (`runId` / `runAttempt`) and allows the rebuild
+only when `retryPlan()` classifies it as `unpromotable` (a confirmed
+runner-shortage cancellation after `publish: success`, with no real failure or
+unexplained cancellation); an already-green release is refused loudly. If
+`main` has already moved past the published SHA with only non-product changes
+(or no release can be built), `prepare` fails loudly instead of exiting green
+as a no-op; wait for a product change or the version's release notes on `main`
+to trigger a normal nightly.
 The re-dispatch carries
 `retry-depth` (three retries at most) and a dispatched Nightly without a positive
 depth never re-dispatches itself, which is what bounds the chain. It is a fresh

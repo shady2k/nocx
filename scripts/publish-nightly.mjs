@@ -8,6 +8,7 @@ import { createHash, createPublicKey, verify } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 import { touchesProduct } from './product-change.mjs'
+import { retryPlan } from './nightly-runner-retry.mjs'
 
 const fail = (message) => {
   throw new Error(message)
@@ -464,6 +465,7 @@ export function prepare({
   milestone,
   milestoneLabels,
   rebuildSameSha = false,
+  previousRun = null,
 }) {
   if (!/^[a-f0-9]{40}$/.test(sha)) fail('sha must be a full main revision')
   let version
@@ -531,6 +533,27 @@ export function prepare({
   // No tag here: the tag numbers the build's own signed instant
   // (buildNumberOf), and that instant is chosen by the build job, so naming it
   // before the build would be a second, guessed answer to the same question.
+  if (previous === sha && rebuildSameSha) {
+    if (!previousRun) {
+      fail(
+        `rebuild-same-sha requested for ${sha.slice(0, 7)}, but the previous nightly's workflow run record is missing; refusing to rebuild without confirming a cancelled proof`,
+      )
+    }
+    const proofCheck = retryPlan({
+      jobs: previousRun.jobs,
+      annotations: previousRun.annotations,
+      event: 'workflow_dispatch',
+      dryRun: 'false',
+      linuxOnly: 'false',
+      proofOnly: 'false',
+      depth: 0,
+    })
+    if (proofCheck.action !== 'unpromotable') {
+      fail(
+        `rebuild-same-sha refused for ${sha.slice(0, 7)}: the previous published nightly is not confirmed unpromotable (${proofCheck.action}: ${proofCheck.reason})`,
+      )
+    }
+  }
   const moved =
     (previous === sha && rebuildSameSha) ||
     (previous !== sha &&

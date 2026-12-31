@@ -165,8 +165,11 @@ export function retryPlan({
 // sentence is what separates GitHub's queue from a person's Cancel. Both are
 // read here, through an injected `api` so the decision above is testable
 // without a token.
-export function readRunRecord({ runId, repo, api }) {
-  const jobs = pageJobs(api(`repos/${repo}/actions/runs/${runId}/jobs?per_page=100`))
+export function readRunRecord({ runId, runAttempt, repo, api = defaultApi }) {
+  const jobsPath = runAttempt
+    ? `repos/${repo}/actions/runs/${runId}/attempts/${runAttempt}/jobs?per_page=100`
+    : `repos/${repo}/actions/runs/${runId}/jobs?per_page=100`
+  const jobs = pageJobs(api(jobsPath))
   const annotations = {}
   for (const job of jobs.filter((candidate) => candidate.conclusion === 'cancelled')) {
     try {

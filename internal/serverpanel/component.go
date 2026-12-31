@@ -223,10 +223,6 @@ func componentTooOld(version, floor string) bool {
 	return update.ComponentTooOld(version, floor)
 }
 
-func componentAtLeast(have, want string) bool {
-	return update.ComponentAtLeast(have, want)
-}
-
 func (l Locator) pathBinary() string {
 	path, err := l.lookPath("davish")
 	if err != nil {

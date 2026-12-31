@@ -5,7 +5,11 @@ package serverpanel
 // wrongly either refuses a copy this build could run or launches one it cannot,
 // and both failures are silent until a person opens the panel.
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/shady2k/nocx/internal/update"
+)
 
 func TestComponentAtLeast(t *testing.T) {
 	t.Parallel()
@@ -24,8 +28,8 @@ func TestComponentAtLeast(t *testing.T) {
 		{"1.16.0-rc", "1.16.0", true}, // a word where the floor has nothing
 		{"", "1.16.0-panel.2", false},
 	} {
-		if got := componentAtLeast(tc.have, tc.floor); got != tc.want {
-			t.Fatalf("componentAtLeast(%q, %q) = %v, want %v", tc.have, tc.floor, got, tc.want)
+		if got := update.ComponentAtLeast(tc.have, tc.floor); got != tc.want {
+			t.Fatalf("update.ComponentAtLeast(%q, %q) = %v, want %v", tc.have, tc.floor, got, tc.want)
 		}
 	}
 }
@@ -37,29 +41,29 @@ func TestTheFloorRefusesComponentsBeforeV8(t *testing.T) {
 		t.Fatalf("MinimumComponent = %q, want the v8 component 1.16.2-panel.10", MinimumComponent)
 	}
 	for _, old := range []string{"1.16.2-panel.7", "1.16.2-panel.8", "1.16.2-panel.9"} {
-		if componentAtLeast(old, MinimumComponent) {
+		if update.ComponentAtLeast(old, MinimumComponent) {
 			t.Errorf("component %s passes the v8 floor", old)
 		}
 	}
-	if componentAtLeast("1.16.0-panel.2", MinimumComponent) {
+	if update.ComponentAtLeast("1.16.0-panel.2", MinimumComponent) {
 		t.Fatalf("the v3 component 1.16.0-panel.2 passes the floor %q; it must be replaced", MinimumComponent)
 	}
-	if componentAtLeast("1.16.1-panel.1", MinimumComponent) {
+	if update.ComponentAtLeast("1.16.1-panel.1", MinimumComponent) {
 		t.Fatal("the first v4 build predates the embedded module bindings")
 	}
-	if componentAtLeast("1.16.1-panel.2", MinimumComponent) {
+	if update.ComponentAtLeast("1.16.1-panel.2", MinimumComponent) {
 		t.Fatal("panel.2 passes the floor; it is the copy the design findings describe and must be replaced")
 	}
-	if componentAtLeast("1.16.1-panel.3", MinimumComponent) {
+	if update.ComponentAtLeast("1.16.1-panel.3", MinimumComponent) {
 		t.Fatal("panel.3 passes the floor; its macOS artifact was the desktop application and must be replaced")
 	}
-	if componentAtLeast("1.16.1-panel.4", MinimumComponent) {
+	if update.ComponentAtLeast("1.16.1-panel.4", MinimumComponent) {
 		t.Fatal("panel.4 passes the floor; it cannot use the v5 file transfer bridge")
 	}
-	if componentAtLeast("1.16.1-panel.5", MinimumComponent) {
+	if update.ComponentAtLeast("1.16.1-panel.5", MinimumComponent) {
 		t.Fatal("panel.5 passes the floor; it was built from the retired fork tree and must be replaced")
 	}
-	if !componentAtLeast(MinimumComponent, MinimumComponent) {
+	if !update.ComponentAtLeast(MinimumComponent, MinimumComponent) {
 		t.Fatalf("the floor %q does not admit itself", MinimumComponent)
 	}
 }

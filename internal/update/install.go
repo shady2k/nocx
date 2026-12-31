@@ -100,6 +100,9 @@ type ComponentInstaller struct {
 	// Client fetches the artifact. Nil means DownloadClient: phase timeouts and
 	// a stall timer, never one total bound over a 20 MB body.
 	Client *http.Client
+	// MinVersion is the oldest component version this build accepts. Empty
+	// disables the floor check.
+	MinVersion string
 }
 
 // Install fetches, verifies and activates the component the channel serves. It
@@ -153,6 +156,10 @@ func (i ComponentInstaller) Install(ctx context.Context, progress func(InstallPr
 	}
 	if !componentVersion.MatchString(manifest.Version) {
 		return "", componentFailure("compatibility", fmt.Errorf("%q is not a version this cache can name", manifest.Version))
+	}
+	if ComponentTooOld(manifest.Version, i.MinVersion) {
+		return "", componentFailure("compatibility", fmt.Errorf("the component version %q is older than the minimum %q",
+			manifest.Version, i.MinVersion))
 	}
 	artifactURL, err := i.resolve(artifact.URL)
 	if err != nil {

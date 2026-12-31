@@ -101,6 +101,35 @@ func (c *channel) installer(t *testing.T, pub ManifestKey) ComponentInstaller {
 	}
 }
 
+func TestInstallRefusesVersionBelowMinimumAndKeepsCurrent(t *testing.T) {
+	ctx, _ := logtest.New(t)
+	c, pub := newChannel(t, []byte("panel binary bytes"))
+	in := c.installer(t, pub)
+	in.MinVersion = "1.16.2-panel.10"
+
+	// Install a valid copy first.
+	c.version = "1.16.2-panel.10"
+	c.body = c.manifest(t, ComponentID("linux", "amd64"), "panel-v1", c.binary)
+	signChannelBody(t, c)
+	if _, err := in.Install(ctx, nil); err != nil {
+		t.Fatalf("install floor version: %v", err)
+	}
+
+	// Serve an older version with the matching protocol; install must refuse
+	// with compatibility and leave the current copy untouched.
+	c.version = "1.16.2-panel.9"
+	c.body = c.manifest(t, ComponentID("linux", "amd64"), "panel-v1", []byte("older binary"))
+	signChannelBody(t, c)
+	_, err := in.Install(ctx, nil)
+	var componentErr *ComponentError
+	if !errors.As(err, &componentErr) || componentErr.Check != "compatibility" {
+		t.Fatalf("err = %v, want ComponentError with check=compatibility", err)
+	}
+	if current, curErr := in.Cache.Current(); curErr != nil || current != "1.16.2-panel.10" {
+		t.Fatalf("current = %q (%v), want 1.16.2-panel.10 unchanged", current, curErr)
+	}
+}
+
 func TestInstallAcceptsAComponentSignedWithThePinnedMLDSA65Key(t *testing.T) {
 	ctx, _ := logtest.New(t)
 	c, pub := newChannel(t, []byte("panel binary"))

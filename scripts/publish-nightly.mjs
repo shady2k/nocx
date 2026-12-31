@@ -82,6 +82,20 @@ export function readMinimumComponent() {
   return match[1]
 }
 
+/**
+ * Read `bridgeVersion` from `internal/serverpanel/bridge.go` so the release
+ * gate checks the exact panel protocol this build authenticates (ALX-4081).
+ */
+export function readComponentProtocol() {
+  const source = readFileSync(
+    new URL('../internal/serverpanel/bridge.go', import.meta.url),
+    'utf8',
+  )
+  const match = source.match(/^\tbridgeVersion\s*=\s*"([^"]+)"$/m)
+  if (!match) fail('could not read bridgeVersion from internal/serverpanel/bridge.go')
+  return match[1]
+}
+
 function componentVersionSegments(version) {
   return String(version)
     .trim()
@@ -118,10 +132,13 @@ export function componentAtLeast(have, want) {
  */
 export function assertPanelChannelCompatible({
   channelVersion,
+  channelProtocol,
   minimumComponent = readMinimumComponent(),
+  componentProtocol = readComponentProtocol(),
   channelUrl = PANEL_LATEST_MANIFEST_URL,
 }) {
-  if (!minimumComponent) return { compatible: true, minimumComponent: '', channelVersion: null }
+  if (!minimumComponent)
+    return { compatible: true, minimumComponent: '', channelVersion: null, componentProtocol: null }
   if (typeof channelVersion !== 'string' || !channelVersion.trim())
     fail(
       `panel-latest manifest at ${channelUrl} is missing a version; refusing to publish nightly requiring ${minimumComponent}`,
@@ -131,15 +148,29 @@ export function assertPanelChannelCompatible({
     fail(
       `panel-latest serves ${version}, which is older than MinimumComponent ${minimumComponent}; refusing to update live nightly tag`,
     )
-  return { compatible: true, minimumComponent, channelVersion: version }
+  if (componentProtocol) {
+    const protocol = typeof channelProtocol === 'string' ? channelProtocol.trim() : ''
+    if (protocol !== componentProtocol)
+      fail(
+        `panel-latest serves protocol ${JSON.stringify(protocol || null)}, which does not match required ${componentProtocol}; refusing to update live nightly tag`,
+      )
+  }
+  return {
+    compatible: true,
+    minimumComponent,
+    channelVersion: version,
+    componentProtocol: componentProtocol || null,
+  }
 }
 
 export async function checkPanelChannel({
   minimumComponent = readMinimumComponent(),
+  componentProtocol = readComponentProtocol(),
   channelUrl = PANEL_LATEST_MANIFEST_URL,
   fetchImpl = fetch,
 } = {}) {
-  if (!minimumComponent) return { compatible: true, minimumComponent: '', channelVersion: null }
+  if (!minimumComponent)
+    return { compatible: true, minimumComponent: '', channelVersion: null, componentProtocol: null }
   const response = await fetchImpl(channelUrl, {
     headers: { Accept: 'application/json' },
     redirect: 'follow',
@@ -151,7 +182,9 @@ export async function checkPanelChannel({
   const manifest = await response.json()
   return assertPanelChannelCompatible({
     channelVersion: manifest?.version,
+    channelProtocol: manifest?.componentProtocol,
     minimumComponent,
+    componentProtocol,
     channelUrl,
   })
 }
@@ -870,6 +903,10 @@ export async function publish(
       oldProvenance = verifyFile(backup, 'nightly.json', input.keyring)
       oldFiles = readdirSync(backup).map((name) => join(backup, name))
     }
+    // Check panel-latest (version AND componentProtocol) immediately before
+    // deleting or replacing the live `nightly` release, outside the restore
+    // catch so an incompatible channel leaves the live alias untouched.
+    await (input.checkPanelChannel ?? checkPanelChannel)()
     try {
       if (prior) await run(['release', 'delete', 'nightly', '--yes'])
       await pointAlias(run, input.sha)

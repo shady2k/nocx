@@ -167,10 +167,11 @@ test('only a run that would publish is re-dispatched', () => {
   assert.equal(publishes({ event: 'workflow_dispatch', dryRun: 'false', linuxOnly: 'false' }), true)
 })
 
-test('a run that already published is not dispatched again', () => {
-  // main would be unmoved since the release it just made, so a re-dispatch
-  // would plan nothing and prove nothing — and a second build of the same night
-  // is the one thing a nightly may not become.
+test('a run that already published is not dispatched again, and fails loudly as unpromotable', () => {
+  // main would be unmoved since the release it just made, and auto-publishing a
+  // second dated build of the same SHA would prune older nightlies without
+  // operator approval. Yet exiting 0 would hide a tag that release.yml refuses
+  // to promote, so the job signals `unpromotable` and names rebuild-same-sha.
   const jobs = [
     { id: 1, name: 'build / build-macos', conclusion: 'success', steps: [{}] },
     { id: 2, name: 'publish', conclusion: 'success', steps: [{}] },
@@ -182,8 +183,16 @@ test('a run that already published is not dispatched again', () => {
     ...scheduled,
     depth: 0,
   })
-  assert.equal(plan.action, 'none')
+  assert.equal(plan.action, 'unpromotable')
   assert.match(plan.reason, /already published/)
+  assert.match(plan.reason, /prove-macos/)
+  assert.match(plan.reason, /rebuild-same-sha=true/)
+  assert.deepEqual(fields(plan), [
+    'retry=false',
+    'exhausted=false',
+    'unpromotable=true',
+    'next_depth=',
+  ])
 })
 
 test('the retry chain is bounded by the depth the dispatch carries', () => {
@@ -323,10 +332,16 @@ test('the plan reads the workflow environment and refuses an unreadable depth', 
 // thing a reader may append.
 test('the command prints fields on stdout and its reasoning on stderr', () => {
   const result = retryPlan({ ...run48080423529, ...scheduled, depth: 0 })
-  assert.deepEqual(fields(result), ['retry=true', 'exhausted=false', 'next_depth=1'])
+  assert.deepEqual(fields(result), [
+    'retry=true',
+    'exhausted=false',
+    'unpromotable=false',
+    'next_depth=1',
+  ])
   assert.deepEqual(fields({ action: 'exhausted', reason: 'x' }), [
     'retry=false',
     'exhausted=true',
+    'unpromotable=false',
     'next_depth=',
   ])
   const usage = spawnSync(process.execPath, [script], { encoding: 'utf8' })

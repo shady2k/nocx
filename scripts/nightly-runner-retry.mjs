@@ -121,16 +121,20 @@ export function retryPlan({
       jobs: names(shortages),
     }
 
-  // A run that published has nothing for a re-dispatch to publish: `prepare`
-  // would find `main` unmoved since the release it just made, answer `moved:
-  // false`, and prove nothing either. The lost leg is a proof, and a proof is
-  // recovered by `proof-only` in the morning, not by publishing a second build
-  // of the same night.
+  // A run that published has nothing for a re-dispatch to publish automatically:
+  // `prepare` would find `main` unmoved since the release it just made, and
+  // auto-publishing a second dated build of the same SHA would prune older
+  // nightlies without operator approval (ADR-cj0nt45h). Yet exiting quietly
+  // with `action: 'none'` leaves a tag that `release.yml` refuses to promote
+  // (promotion requires the original run id, run attempt and conclusion
+  // `success`). Signal `unpromotable` so the retry job fails loudly and names
+  // the explicit `rebuild-same-sha=true` recovery command.
   if (jobs.some((job) => job.name === 'publish' && job.conclusion === 'success'))
     return {
-      action: 'none',
+      action: 'unpromotable',
       reason:
-        'this run already published; a leg lost after `publish` costs the proof, not the release',
+        `this run already published, but ${names(shortages).join(', ')} was cancelled without a hosted runner; ` +
+        'release.yml refuses to promote it — recover with a fresh full build on the same SHA using rebuild-same-sha=true',
       jobs: names(shortages),
     }
 
@@ -220,6 +224,7 @@ export function plan({ env = process.env, api = defaultApi }) {
 export const fields = (result) => [
   `retry=${result.action === 'retry'}`,
   `exhausted=${result.action === 'exhausted'}`,
+  `unpromotable=${result.action === 'unpromotable'}`,
   `next_depth=${result.nextDepth ?? ''}`,
 ]
 

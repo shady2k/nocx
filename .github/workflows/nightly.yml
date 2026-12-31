@@ -25,6 +25,10 @@ on:
         description: Explicit first initialization of the Darwin helper store
         type: boolean
         default: false
+      rebuild-same-sha:
+        description: Rebuild and publish a fresh nightly even when main has not moved from the last nightly (recovery after a cancelled proof)
+        type: boolean
+        default: false
       retry-depth:
         description: Internal — how many times this run may re-dispatch itself after GitHub never assigned a hosted runner; the retry job sets it, a person does not
         type: string
@@ -75,13 +79,15 @@ jobs:
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
           LINUX_ONLY: ${{ inputs.linux-only }}
           INIT_DARWIN_HELPER_STORE: ${{ inputs.initialize-darwin-helper-store }}
+          REBUILD_SAME_SHA: ${{ github.event_name == 'workflow_dispatch' && inputs['rebuild-same-sha'] }}
         run: |
           set -euo pipefail
           node --input-type=module <<'JS'
           import { execFileSync } from 'node:child_process';
           import { appendFileSync, readFileSync } from 'node:fs';
           import { prepare, authorize, releaseKeys, verifyFile, nightlyCommit } from './scripts/publish-nightly.mjs';
-          authorize({ ref: process.env.GITHUB_REF, dryRun: process.env.DRY_RUN === 'true', linuxOnly: process.env.LINUX_ONLY === 'true' });
+          const rebuildSameSha = process.env.REBUILD_SAME_SHA === 'true';
+          authorize({ ref: process.env.GITHUB_REF, dryRun: process.env.DRY_RUN === 'true', linuxOnly: process.env.LINUX_ONLY === 'true', rebuildSameSha });
           if (process.env.INIT_DARWIN_HELPER_STORE === 'true' &&
               (process.env.GITHUB_REF !== 'refs/heads/main' || process.env.LINUX_ONLY === 'true'))
             throw Error('Darwin helper storage initialization requires the full main Nightly');
@@ -130,6 +136,7 @@ jobs:
             tags,
             milestone: milestoneConfig.currentMilestone,
             milestoneLabels: milestoneConfig.milestoneLabels,
+            rebuildSameSha,
           });
           // The tag is NOT decided here: its suffix is the build's own signed
           // instant, which release-build chooses and signs (nocx-vh2hr.1.17).
@@ -657,4 +664,10 @@ jobs:
         if: steps.plan.outputs.exhausted == 'true'
         run: |
           echo "::error::GitHub assigned no hosted runner to this Nightly on every retry attempt, so nothing was published. No build failed and nothing was masked; dispatch the Nightly by hand when the macOS queue has capacity."
+          exit 1
+
+      - name: Fail when publish succeeded but a proof lost its hosted runner
+        if: steps.plan.outputs.unpromotable == 'true'
+        run: |
+          echo "::error::This Nightly published a dated tag, but a proof job was cancelled because GitHub assigned no hosted runner. release.yml refuses to promote it because promotion requires the original run id, run attempt and conclusion success. Recover with a fresh full build on the same SHA (in a later UTC minute): gh workflow run nightly.yml --ref main -f dry-run=false -f linux-only=false -f rebuild-same-sha=true"
           exit 1

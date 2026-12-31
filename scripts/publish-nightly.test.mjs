@@ -1082,6 +1082,38 @@ test('prepare distinguishes moved, unchanged, and supporting-only commits', () =
   }
   assert.equal(prepare({ ...base, files: ['main.go'] }).moved, true)
   assert.equal(prepare({ ...base, previous: base.sha, files: [] }).moved, false)
+  assert.equal(
+    prepare({ ...base, previous: base.sha, files: [], rebuildSameSha: true }).moved,
+    true,
+  )
+  // rebuild-same-sha does not override the product predicate when main moved
+  assert.equal(
+    prepare({ ...base, files: ['docs/a.md', '.beads/issues.jsonl'], rebuildSameSha: true }).moved,
+    false,
+  )
+  // rebuild-same-sha still enforces the backwards version floor
+  assert.throws(
+    () =>
+      prepare({
+        ...base,
+        previous: base.sha,
+        previousVersion: '9.9.9',
+        files: [],
+        rebuildSameSha: true,
+      }),
+    /cannot move the channel backwards/,
+  )
+  // rebuild-same-sha still respects NoReleaseToBuild (no open milestone)
+  assert.equal(
+    prepare({
+      ...base,
+      previous: base.sha,
+      milestone: undefined,
+      files: [],
+      rebuildSameSha: true,
+    }).moved,
+    false,
+  )
   assert.equal(prepare({ ...base, files: ['docs/a.md', '.beads/issues.jsonl'] }).moved, false)
   assert.equal(prepare({ ...base, previous: null, files: [] }).moved, true)
   assert.throws(() => prepare({ ...base, files: [] }), /empty diff/)
@@ -1570,6 +1602,40 @@ test('branch publication is refused while branch Linux dry run is allowed', () =
   assert.deepEqual(authorize({ ref: 'refs/heads/main', dryRun: false, linuxOnly: false }), {
     publish: true,
   })
+  assert.deepEqual(
+    authorize({ ref: 'refs/heads/main', dryRun: false, linuxOnly: false, rebuildSameSha: true }),
+    { publish: true },
+  )
+  assert.throws(
+    () =>
+      authorize({
+        ref: 'refs/heads/feature',
+        dryRun: false,
+        linuxOnly: false,
+        rebuildSameSha: true,
+      }),
+    /rebuild-same-sha requires main/,
+  )
+  assert.throws(
+    () =>
+      authorize({
+        ref: 'refs/heads/main',
+        dryRun: true,
+        linuxOnly: false,
+        rebuildSameSha: true,
+      }),
+    /rebuild-same-sha cannot be combined with dry-run/,
+  )
+  assert.throws(
+    () =>
+      authorize({
+        ref: 'refs/heads/main',
+        dryRun: false,
+        linuxOnly: true,
+        rebuildSameSha: true,
+      }),
+    /rebuild-same-sha requires both platforms/,
+  )
 })
 
 for (const location of ['runner temp', 'sibling temp', 'caller override']) {

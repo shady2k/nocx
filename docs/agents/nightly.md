@@ -66,7 +66,20 @@ jobs; a job that ran and failed, a run a person cancelled, and a rehearsal, a
 Linux-only iteration or `proof-only` are all left alone; so is a run in which any
 cancellation names no missing runner (a person can stop one independent leg while GitHub
 drops another), and a run whose `publish` job already succeeded — the lost leg there is a
-proof, not a publication. The re-dispatch carries
+proof, not a publication, so it is not re-dispatched automatically; instead,
+`retry-runner-shortage` fails loudly (`unpromotable=true`) because
+`scripts/release/promotion.mjs` strictly requires the original run id, run
+attempt and `conclusion: success`. To recover an unpromotable tag on the same
+`main` commit (in a later UTC minute so the Darwin helper store checkpoint
+advances), run a fresh full build with `rebuild-same-sha=true`:
+
+```bash
+gh workflow run nightly.yml --ref main -f dry-run=false -f linux-only=false -f rebuild-same-sha=true
+```
+
+`rebuild-same-sha` is refused off `main`, with `dry-run=true`, or with
+`linux-only=true`, and still enforces the milestone and channel-version floor.
+The re-dispatch carries
 `retry-depth` (three retries at most) and a dispatched Nightly without a positive
 depth never re-dispatches itself, which is what bounds the chain. It is a fresh
 dispatch rather than a rerun for the reason above: `validate` already stamped a

@@ -95,7 +95,10 @@ export function verifyFile(dir, name, keys) {
   if (!valid) fail(`${name} signature does not verify against the declared keyring`)
   return JSON.parse(body)
 }
-export function authorize({ ref, dryRun, linuxOnly }) {
+export function authorize({ ref, dryRun, linuxOnly, rebuildSameSha = false }) {
+  if (rebuildSameSha && ref !== 'refs/heads/main') fail('rebuild-same-sha requires main')
+  if (rebuildSameSha && dryRun) fail('rebuild-same-sha cannot be combined with dry-run')
+  if (rebuildSameSha && linuxOnly) fail('rebuild-same-sha requires both platforms')
   if (!dryRun && ref !== 'refs/heads/main') fail('publication requires main')
   if (!dryRun && linuxOnly) fail('publication requires both platforms')
   return { publish: !dryRun }
@@ -459,6 +462,7 @@ export function prepare({
   tags,
   milestone,
   milestoneLabels,
+  rebuildSameSha = false,
 }) {
   if (!/^[a-f0-9]{40}$/.test(sha)) fail('sha must be a full main revision')
   let version
@@ -526,11 +530,12 @@ export function prepare({
   // before the build would be a second, guessed answer to the same question.
   return {
     moved:
-      previous !== sha &&
-      (!previous ||
-        touchesProduct(files) ||
-        (previousVersion !== null && compareVersions(version, previousVersion) > 0) ||
-        files.includes(notes)),
+      (previous === sha && rebuildSameSha) ||
+      (previous !== sha &&
+        (!previous ||
+          touchesProduct(files) ||
+          (previousVersion !== null && compareVersions(version, previousVersion) > 0) ||
+          files.includes(notes))),
     sha,
     version,
     previous: previous ?? null,

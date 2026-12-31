@@ -65,6 +65,97 @@ export function readHelperProtocol() {
   return protocol
 }
 
+export const PANEL_LATEST_MANIFEST_URL =
+  'https://github.com/shady2k/davish/releases/download/panel-latest/manifest.json'
+
+/**
+ * Read `serverpanel.MinimumComponent` from Go source so the release gate and
+ * the runtime cache share one floor (ALX-4081).
+ */
+export function readMinimumComponent() {
+  const source = readFileSync(
+    new URL('../internal/serverpanel/component.go', import.meta.url),
+    'utf8',
+  )
+  const match = source.match(/^const MinimumComponent = "([^"]*)"$/m)
+  if (!match) fail('could not read MinimumComponent from internal/serverpanel/component.go')
+  return match[1]
+}
+
+function componentVersionSegments(version) {
+  return String(version)
+    .trim()
+    .split(/[^0-9A-Za-z]+/)
+    .filter(Boolean)
+}
+
+/**
+ * JS mirror of `componentAtLeast` in `internal/serverpanel/component.go`:
+ * segment-wise comparison where digit runs compare numerically, text runs
+ * compare lexicographically, and a number sorts after text at the same slot.
+ */
+export function componentAtLeast(have, want) {
+  const h = componentVersionSegments(have)
+  const w = componentVersionSegments(want)
+  const isNum = (s) => /^[0-9]+$/.test(s)
+  for (let i = 0; i < h.length && i < w.length; i++) {
+    const a = h[i]
+    const b = w[i]
+    if (a === b) continue
+    const aNum = isNum(a)
+    const bNum = isNum(b)
+    if (aNum && bNum) return BigInt(a) > BigInt(b)
+    if (aNum) return true
+    if (bNum) return false
+    return a > b
+  }
+  return h.length >= w.length
+}
+
+/**
+ * Refuse publishing a live `nightly` whose `MinimumComponent` exceeds what the
+ * `panel-latest` channel currently serves (ALX-4081).
+ */
+export function assertPanelChannelCompatible({
+  channelVersion,
+  minimumComponent = readMinimumComponent(),
+  channelUrl = PANEL_LATEST_MANIFEST_URL,
+}) {
+  if (!minimumComponent) return { compatible: true, minimumComponent: '', channelVersion: null }
+  if (typeof channelVersion !== 'string' || !channelVersion.trim())
+    fail(
+      `panel-latest manifest at ${channelUrl} is missing a version; refusing to publish nightly requiring ${minimumComponent}`,
+    )
+  const version = channelVersion.trim()
+  if (!componentAtLeast(version, minimumComponent))
+    fail(
+      `panel-latest serves ${version}, which is older than MinimumComponent ${minimumComponent}; refusing to update live nightly tag`,
+    )
+  return { compatible: true, minimumComponent, channelVersion: version }
+}
+
+export async function checkPanelChannel({
+  minimumComponent = readMinimumComponent(),
+  channelUrl = PANEL_LATEST_MANIFEST_URL,
+  fetchImpl = fetch,
+} = {}) {
+  if (!minimumComponent) return { compatible: true, minimumComponent: '', channelVersion: null }
+  const response = await fetchImpl(channelUrl, {
+    headers: { Accept: 'application/json' },
+    redirect: 'follow',
+  })
+  if (!response.ok)
+    fail(
+      `could not read panel-latest manifest at ${channelUrl}: HTTP ${response.status}; refusing to update live nightly tag`,
+    )
+  const manifest = await response.json()
+  return assertPanelChannelCompatible({
+    channelVersion: manifest?.version,
+    minimumComponent,
+    channelUrl,
+  })
+}
+
 export function releaseKeys(path) {
   const text = readFileSync(path, 'utf8')
   const block = text.match(/var releaseKeys = \[\]string\{([\s\S]*?)\n\}/)?.[1]
@@ -847,6 +938,10 @@ async function main() {
     console.log(readHelperProtocol())
     return
   }
+  if (mode === 'check-panel-channel') {
+    console.log(JSON.stringify(await checkPanelChannel()))
+    return
+  }
   const input = JSON.parse(readFileSync(path, 'utf8'))
   if (mode === 'prepare') console.log(JSON.stringify(prepare(input)))
   else if (mode === 'attest')
@@ -861,7 +956,7 @@ async function main() {
       console.log(`${release.tag_name}\t${release.published_at}`)
   } else
     fail(
-      'usage: publish-nightly.mjs helper-protocol | prepare|attest|publish|dated-tags input.json',
+      'usage: publish-nightly.mjs helper-protocol | check-panel-channel | prepare|attest|publish|dated-tags input.json',
     )
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)

@@ -2312,6 +2312,8 @@ export const en: Readonly<Record<string, CatalogueEntry>> = {
     'The component could not be downloaded. Check your connection and try again.',
   'serverPanel.install.reason.refused':
     'The downloaded component or its cached copy did not pass verification, so nothing was started.',
+  'serverPanel.install.reason.incompatible':
+    'The component version in the channel is incompatible with this version of nocx, so nothing was started.',
   'serverPanel.install.reason.local':
     'The component could not be activated on this machine. Check the local installation and try again.',
   'serverPanel.install.reason.cacheConflict':

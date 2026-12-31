@@ -602,6 +602,7 @@ describe('server panel component install', () => {
     ['install already running', 'A download is already running'],
     ['download unavailable', 'Check your connection'],
     ['component refused', 'downloaded component or its cached copy'],
+    ['component incompatible', 'incompatible with this version of nocx'],
     ['local installation failed', 'could not be activated on this machine'],
     ['cached component conflict', 'Remove the cached component version'],
     ['component marker write failed', 'Check disk space and permissions'],

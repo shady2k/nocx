@@ -80,7 +80,7 @@ jobs:
           node --input-type=module <<'JS'
           import { execFileSync } from 'node:child_process';
           import { appendFileSync, readFileSync } from 'node:fs';
-          import { prepare, authorize, releaseKeys, verifyFile, nightlyCommit } from './scripts/publish-nightly.mjs';
+          import { prepare, authorize, releaseKeys, verifyFile, nightlyCommit, checkPanelChannel } from './scripts/publish-nightly.mjs';
           authorize({ ref: process.env.GITHUB_REF, dryRun: process.env.DRY_RUN === 'true', linuxOnly: process.env.LINUX_ONLY === 'true' });
           if (process.env.INIT_DARWIN_HELPER_STORE === 'true' &&
               (process.env.GITHUB_REF !== 'refs/heads/main' || process.env.LINUX_ONLY === 'true'))
@@ -156,6 +156,10 @@ jobs:
           // release-build.yml as a release called nothing, so the no-op stays a
           // no-op and the reason is printed with the plan above.
           if (process.env.DRY_RUN === 'true' && plan.version) plan.moved = true;
+          if (process.env.DRY_RUN !== 'true' && plan.moved) {
+            const panel = await checkPanelChannel();
+            console.log(JSON.stringify({ panelChannel: panel }));
+          }
           // A null (no previous nightly) is written as an empty output, not as
           // the four characters `null`, which a step would read as a tag.
           for (const [key, value] of Object.entries(plan)) appendFileSync(process.env.GITHUB_OUTPUT, `${key}=${value ?? ''}\n`);
@@ -230,7 +234,7 @@ jobs:
           import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
           import { tmpdir } from 'node:os';
           import { join } from 'node:path';
-          import { decide, publish, releaseKeys } from './scripts/publish-nightly.mjs';
+          import { decide, publish, releaseKeys, checkPanelChannel } from './scripts/publish-nightly.mjs';
           import { githubHelperStore, indexFile, loadHelperStore, stageHelperStore } from './scripts/darwin-helper-store.mjs';
           const write = process.env.PUBLISH === 'true';
           const initialize = process.env.INIT_DARWIN_HELPER_STORE === 'true';
@@ -250,7 +254,11 @@ jobs:
                 blob: (name) => readFileSync(join('helper-store/blobs', name)),
               });
             };
-            if (write) console.log(await publish(input));
+            if (write) {
+              const panel = await checkPanelChannel();
+              console.log(JSON.stringify({ panelChannel: panel }));
+              console.log(await publish(input));
+            }
             else {
               const plan = decide(input);
               input.beforeDated();

@@ -30,6 +30,10 @@ import {
   parseWhatChangesForYou,
   releaseNotes,
   readHelperProtocol,
+  readMinimumComponent,
+  componentAtLeast,
+  assertPanelChannelCompatible,
+  checkPanelChannel,
 } from './publish-nightly.mjs'
 
 const buildIdentity = { commit: 'a'.repeat(40), builtAt: '2026-10-27T03:17:00Z' }
@@ -1622,5 +1626,102 @@ test('macOS DMG packaging passes an explicit -size derived from staging headroom
     workflow,
     /hdiutil create -volname "nocx" -srcfolder "\$staging" -size "\$\{dmg_size_mb\}m" -ov -format UDZO/,
     'hdiutil create must receive an explicit -size with headroom so /Volumes/nocx does not hit ENOSPC',
+  )
+})
+
+test('readMinimumComponent reads the floor from internal/serverpanel/component.go', () => {
+  const floor = readMinimumComponent()
+  const goSource = readFileSync(
+    new URL('../internal/serverpanel/component.go', import.meta.url),
+    'utf8',
+  )
+  const want = goSource.match(/^const MinimumComponent = "([^"]*)"$/m)?.[1]
+  assert.equal(floor, want)
+})
+
+test('componentAtLeast matches Go segment-wise ordering', () => {
+  assert.equal(componentAtLeast('1.16.2-panel.10', '1.16.2-panel.10'), true)
+  assert.equal(componentAtLeast('1.16.2-panel.11', '1.16.2-panel.10'), true)
+  assert.equal(componentAtLeast('1.16.2-panel.9', '1.16.2-panel.10'), false)
+  assert.equal(componentAtLeast('1.16.2-panel.7', '1.16.2-panel.9'), false)
+  assert.equal(componentAtLeast('1.17.0-panel.1', '1.16.2-panel.10'), true)
+  assert.equal(componentAtLeast('1.16.2-panel.10', '1.16.2-panel'), true)
+  assert.equal(componentAtLeast('1.16.2-panel', '1.16.2-panel.10'), false)
+})
+
+test('assertPanelChannelCompatible accepts matching or newer panel-latest and rejects older or missing', () => {
+  assert.deepEqual(
+    assertPanelChannelCompatible({
+      channelVersion: '1.16.2-panel.10',
+      minimumComponent: '1.16.2-panel.10',
+    }),
+    { compatible: true, minimumComponent: '1.16.2-panel.10', channelVersion: '1.16.2-panel.10' },
+  )
+  assert.deepEqual(
+    assertPanelChannelCompatible({
+      channelVersion: '1.16.2-panel.12',
+      minimumComponent: '1.16.2-panel.10',
+    }),
+    { compatible: true, minimumComponent: '1.16.2-panel.10', channelVersion: '1.16.2-panel.12' },
+  )
+  assert.throws(
+    () =>
+      assertPanelChannelCompatible({
+        channelVersion: '1.16.2-panel.7',
+        minimumComponent: '1.16.2-panel.9',
+      }),
+    /older than MinimumComponent 1\.16\.2-panel\.9/,
+  )
+  assert.throws(
+    () =>
+      assertPanelChannelCompatible({
+        channelVersion: '',
+        minimumComponent: '1.16.2-panel.9',
+      }),
+    /missing a version/,
+  )
+  assert.deepEqual(
+    assertPanelChannelCompatible({ channelVersion: '', minimumComponent: '' }),
+    { compatible: true, minimumComponent: '', channelVersion: null },
+  )
+})
+
+test('checkPanelChannel fails closed on HTTP error and validates the fetched manifest version', async () => {
+  await assert.rejects(
+    () =>
+      checkPanelChannel({
+        minimumComponent: '1.16.2-panel.10',
+        channelUrl: 'https://example.invalid/manifest.json',
+        fetchImpl: async () => ({ ok: false, status: 503 }),
+      }),
+    /HTTP 503/,
+  )
+  await assert.rejects(
+    () =>
+      checkPanelChannel({
+        minimumComponent: '1.16.2-panel.10',
+        channelUrl: 'https://example.invalid/manifest.json',
+        fetchImpl: async () => ({ ok: true, json: async () => ({ version: '1.16.2-panel.7' }) }),
+      }),
+    /older than MinimumComponent 1\.16\.2-panel\.10/,
+  )
+  const ok = await checkPanelChannel({
+    minimumComponent: '1.16.2-panel.10',
+    channelUrl: 'https://example.invalid/manifest.json',
+    fetchImpl: async () => ({ ok: true, json: async () => ({ version: '1.16.2-panel.10' }) }),
+  })
+  assert.equal(ok.compatible, true)
+  assert.equal(ok.channelVersion, '1.16.2-panel.10')
+})
+
+test('nightly workflow checks panel-latest compatibility before publishing live nightly', () => {
+  const workflow = readFileSync(
+    new URL('../.github/workflows/nightly.yml', import.meta.url),
+    'utf8',
+  )
+  assert.equal(
+    (workflow.match(/await checkPanelChannel\(\)/g) || []).length,
+    2,
+    'both prepare and publish must check panel-latest compatibility before updating live nightly',
   )
 })

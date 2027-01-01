@@ -39,9 +39,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/shady2k/nocx/internal/update"
 )
@@ -222,50 +220,7 @@ func (l Locator) cachedBinary() (path, reason string, found bool) {
 // and the download replaces it. What is fail-closed is the absence of a version
 // at the RESOLVED copy, never another copy's version.
 func componentTooOld(version, floor string) bool {
-	if floor == "" {
-		return false
-	}
-	if version == "" {
-		return true
-	}
-	return !componentAtLeast(version, floor)
-}
-
-// componentAtLeast reports whether have is want or newer, comparing the version
-// spellings a component manifest may carry: runs of digits compare as numbers,
-// the rest as text, and a version that runs out first is the older one. It is
-// deliberately small — segment-wise comparison, no ranges, no operators — because
-// the only question asked of it is "is this copy older than what I need".
-func componentAtLeast(have, want string) bool {
-	h, w := versionSegments(have), versionSegments(want)
-	for i := 0; i < len(h) && i < len(w); i++ {
-		a, b := h[i], w[i]
-		if a == b {
-			continue
-		}
-		if an, aerr := strconv.Atoi(a); aerr == nil {
-			if bn, berr := strconv.Atoi(b); berr == nil {
-				return an > bn
-			}
-			// A number and a word at the same place: the number names a versioned
-			// part (1.16.0-panel.2), the word a pre-release label (1.16.0-rc).
-			// The number is the newer spelling.
-			return true
-		}
-		if _, berr := strconv.Atoi(b); berr == nil {
-			return false
-		}
-		return a > b
-	}
-	return len(h) >= len(w)
-}
-
-// versionSegments splits a version on anything that is not a letter or a digit:
-// `1.16.0-panel.2` is 1,16,0,panel,2 — the units a component release bumps.
-func versionSegments(v string) []string {
-	return strings.FieldsFunc(strings.TrimSpace(v), func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-	})
+	return update.ComponentTooOld(version, floor)
 }
 
 func (l Locator) pathBinary() string {

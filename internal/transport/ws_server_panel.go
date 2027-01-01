@@ -209,10 +209,13 @@ const (
 	// serverPanelInstallUnavailable is a channel that could not be reached or
 	// did not serve what the manifest described.
 	serverPanelInstallUnavailable = "download unavailable"
-	// serverPanelInstallRefused is bytes that arrived and failed their checks:
-	// signature, compatibility or SHA-256. The answer is a fresh download, not
-	// a retry of the same one.
+	// serverPanelInstallRefused is bytes that arrived and failed their signature
+	// or SHA-256 check. The answer is a fresh download, not a retry of the same
+	// one.
 	serverPanelInstallRefused = "component refused"
+	// serverPanelInstallIncompatible is a signed component whose declared
+	// protocol or version is incompatible with this build of nocx.
+	serverPanelInstallIncompatible = "component incompatible"
 )
 
 // serverPanelInstallParams is the request's whole payload: the caller's own
@@ -371,8 +374,13 @@ func serverPanelInstallReason(err error) string {
 		return "component marker write failed"
 	case errors.As(err, new(*update.ComponentError)):
 		var componentErr *update.ComponentError
-		if errors.As(err, &componentErr) && componentErr.Check == "read" {
-			return "local installation failed"
+		if errors.As(err, &componentErr) {
+			switch componentErr.Check {
+			case "read":
+				return "local installation failed"
+			case "compatibility":
+				return serverPanelInstallIncompatible
+			}
 		}
 		return serverPanelInstallRefused
 	case errors.Is(err, update.ErrLocalInstall):

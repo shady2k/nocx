@@ -30,6 +30,11 @@ import {
   parseWhatChangesForYou,
   releaseNotes,
   readHelperProtocol,
+  readMinimumComponent,
+  readComponentProtocol,
+  componentAtLeast,
+  assertPanelChannelCompatible,
+  checkPanelChannel,
 } from './publish-nightly.mjs'
 
 const buildIdentity = { commit: 'a'.repeat(40), builtAt: '2026-10-27T03:17:00Z' }
@@ -121,6 +126,12 @@ function fixture(t) {
     runId: '42',
     runAttempt: '1',
     dir,
+    checkPanelChannel: async () => ({
+      compatible: true,
+      minimumComponent: '1.16.2-panel.10',
+      channelVersion: '1.16.2-panel.10',
+      componentProtocol: 'davish-panel-v8',
+    }),
     keyring: [publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('base64')],
   }
   for (const [i, platform] of ['darwin', 'linux'].entries()) {
@@ -1623,4 +1634,251 @@ test('macOS DMG packaging passes an explicit -size derived from staging headroom
     /hdiutil create -volname "nocx" -srcfolder "\$staging" -size "\$\{dmg_size_mb\}m" -ov -format UDZO/,
     'hdiutil create must receive an explicit -size with headroom so /Volumes/nocx does not hit ENOSPC',
   )
+})
+
+test('readMinimumComponent reads the floor from internal/serverpanel/component.go', () => {
+  const floor = readMinimumComponent()
+  const goSource = readFileSync(
+    new URL('../internal/serverpanel/component.go', import.meta.url),
+    'utf8',
+  )
+  const want = goSource.match(/^const MinimumComponent = "([^"]*)"$/m)?.[1]
+  assert.equal(floor, want)
+})
+
+test('componentAtLeast matches Go segment-wise ordering', () => {
+  assert.equal(componentAtLeast('1.16.2-panel.10', '1.16.2-panel.10'), true)
+  assert.equal(componentAtLeast('1.16.2-panel.11', '1.16.2-panel.10'), true)
+  assert.equal(componentAtLeast('1.16.2-panel.9', '1.16.2-panel.10'), false)
+  assert.equal(componentAtLeast('1.16.2-panel.7', '1.16.2-panel.9'), false)
+  assert.equal(componentAtLeast('1.17.0-panel.1', '1.16.2-panel.10'), true)
+  assert.equal(componentAtLeast('1.16.2-panel.10', '1.16.2-panel'), true)
+  assert.equal(componentAtLeast('1.16.2-panel', '1.16.2-panel.10'), false)
+})
+
+test('assertPanelChannelCompatible accepts matching or newer panel-latest and rejects older, missing, or wrong protocol', () => {
+  assert.deepEqual(
+    assertPanelChannelCompatible({
+      channelVersion: '1.16.2-panel.10',
+      channelProtocol: 'davish-panel-v8',
+      minimumComponent: '1.16.2-panel.10',
+      componentProtocol: 'davish-panel-v8',
+    }),
+    {
+      compatible: true,
+      minimumComponent: '1.16.2-panel.10',
+      channelVersion: '1.16.2-panel.10',
+      componentProtocol: 'davish-panel-v8',
+    },
+  )
+  assert.deepEqual(
+    assertPanelChannelCompatible({
+      channelVersion: '1.16.2-panel.12',
+      channelProtocol: 'davish-panel-v8',
+      minimumComponent: '1.16.2-panel.10',
+      componentProtocol: 'davish-panel-v8',
+    }),
+    {
+      compatible: true,
+      minimumComponent: '1.16.2-panel.10',
+      channelVersion: '1.16.2-panel.12',
+      componentProtocol: 'davish-panel-v8',
+    },
+  )
+  assert.throws(
+    () =>
+      assertPanelChannelCompatible({
+        channelVersion: '1.16.2-panel.7',
+        channelProtocol: 'davish-panel-v8',
+        minimumComponent: '1.16.2-panel.9',
+        componentProtocol: 'davish-panel-v8',
+      }),
+    /older than MinimumComponent 1\.16\.2-panel\.9/,
+  )
+  assert.throws(
+    () =>
+      assertPanelChannelCompatible({
+        channelVersion: '1.16.2-panel.10',
+        channelProtocol: 'davish-panel-v7',
+        minimumComponent: '1.16.2-panel.10',
+        componentProtocol: 'davish-panel-v8',
+      }),
+    /does not match required davish-panel-v8/,
+  )
+  assert.throws(
+    () =>
+      assertPanelChannelCompatible({
+        channelVersion: '1.16.2-panel.10',
+        channelProtocol: 'davish-panel-v8 ',
+        minimumComponent: '1.16.2-panel.10',
+        componentProtocol: 'davish-panel-v8',
+      }),
+    /does not match required davish-panel-v8/,
+  )
+  assert.throws(
+    () =>
+      assertPanelChannelCompatible({
+        channelVersion: '',
+        channelProtocol: 'davish-panel-v8',
+        minimumComponent: '1.16.2-panel.9',
+        componentProtocol: 'davish-panel-v8',
+      }),
+    /missing a version/,
+  )
+  assert.deepEqual(
+    assertPanelChannelCompatible({
+      channelVersion: '',
+      channelProtocol: '',
+      minimumComponent: '',
+      componentProtocol: 'davish-panel-v8',
+    }),
+    { compatible: true, minimumComponent: '', channelVersion: null, componentProtocol: null },
+  )
+})
+
+test('readComponentProtocol reads bridgeVersion from internal/serverpanel/bridge.go', () => {
+  const protocol = readComponentProtocol()
+  const goSource = readFileSync(
+    new URL('../internal/serverpanel/bridge.go', import.meta.url),
+    'utf8',
+  )
+  const want = goSource.match(/^\tbridgeVersion\s*=\s*"([^"]+)"$/m)?.[1]
+  assert.equal(protocol, want)
+})
+
+test('checkPanelChannel fails closed on HTTP error, older version, and mismatched protocol', async () => {
+  await assert.rejects(
+    () =>
+      checkPanelChannel({
+        minimumComponent: '1.16.2-panel.10',
+        componentProtocol: 'davish-panel-v8',
+        channelUrl: 'https://example.invalid/manifest.json',
+        fetchImpl: async () => ({ ok: false, status: 503 }),
+      }),
+    /HTTP 503/,
+  )
+  await assert.rejects(
+    () =>
+      checkPanelChannel({
+        minimumComponent: '1.16.2-panel.10',
+        componentProtocol: 'davish-panel-v8',
+        channelUrl: 'https://example.invalid/manifest.json',
+        fetchImpl: async () => ({
+          ok: true,
+          json: async () => ({ version: '1.16.2-panel.7', componentProtocol: 'davish-panel-v8' }),
+        }),
+      }),
+    /older than MinimumComponent 1\.16\.2-panel\.10/,
+  )
+  await assert.rejects(
+    () =>
+      checkPanelChannel({
+        minimumComponent: '1.16.2-panel.10',
+        componentProtocol: 'davish-panel-v8',
+        channelUrl: 'https://example.invalid/manifest.json',
+        fetchImpl: async () => ({
+          ok: true,
+          json: async () => ({ version: '1.16.2-panel.10', componentProtocol: 'davish-panel-v7' }),
+        }),
+      }),
+    /does not match required davish-panel-v8/,
+  )
+  const ok = await checkPanelChannel({
+    minimumComponent: '1.16.2-panel.10',
+    componentProtocol: 'davish-panel-v8',
+    channelUrl: 'https://example.invalid/manifest.json',
+    fetchImpl: async () => ({
+      ok: true,
+      json: async () => ({ version: '1.16.2-panel.10', componentProtocol: 'davish-panel-v8' }),
+    }),
+  })
+  assert.equal(ok.compatible, true)
+  assert.equal(ok.channelVersion, '1.16.2-panel.10')
+  assert.equal(ok.componentProtocol, 'davish-panel-v8')
+})
+
+test('publish refuses to touch the live nightly alias when panel-latest protocol mismatches', async (t) => {
+  const { input } = fixture(t)
+  const calls = []
+  await assert.rejects(
+    () =>
+      publish(
+        {
+          ...input,
+          checkPanelChannel: () =>
+            checkPanelChannel({
+              minimumComponent: '1.16.2-panel.10',
+              componentProtocol: 'davish-panel-v8',
+              channelUrl: 'https://example.invalid/manifest.json',
+              fetchImpl: async () => ({
+                ok: true,
+                json: async () => ({
+                  version: '1.16.2-panel.10',
+                  componentProtocol: 'davish-panel-v7',
+                }),
+              }),
+            }),
+        },
+        (args) => {
+          calls.push(args)
+          if (args[0] === 'api' && args[3] === 'repos/{owner}/{repo}/releases?per_page=100')
+            return JSON.stringify([])
+          return ''
+        },
+      ),
+    /does not match required davish-panel-v8/,
+  )
+  assert.equal(
+    calls.some(
+      (args) =>
+        (args[0] === 'release' && args[1] === 'delete' && args[2] === 'nightly') ||
+        (args[0] === 'release' && args[1] === 'create' && args[2] === 'nightly') ||
+        args.some((arg) => String(arg).includes('refs/tags/nightly')),
+    ),
+    false,
+    'live nightly tag and release must remain untouched when panel-latest is incompatible',
+  )
+})
+
+test('nightly workflow checks panel-latest compatibility before publishing live nightly', () => {
+  const workflow = readFileSync(
+    new URL('../.github/workflows/nightly.yml', import.meta.url),
+    'utf8',
+  )
+  assert.equal(
+    (workflow.match(/await checkPanelChannel\(\)/g) || []).length,
+    2,
+    'both prepare and publish must check panel-latest compatibility before updating live nightly',
+  )
+})
+
+test('publish passes the candidate sha to checkPanelChannel', async (t) => {
+  const { input } = fixture(t)
+  let seenSha = null
+  await publish(
+    {
+      ...input,
+      checkPanelChannel: async ({ sha } = {}) => {
+        seenSha = sha
+        return {
+          compatible: true,
+          minimumComponent: '1.16.2-panel.10',
+          channelVersion: '1.16.2-panel.10',
+          componentProtocol: 'davish-panel-v8',
+        }
+      },
+    },
+    (args) => {
+      if (args[0] === 'api') return JSON.stringify([])
+      return ''
+    },
+  )
+  assert.equal(seenSha, input.sha)
+})
+
+test('readMinimumComponent and readComponentProtocol read from the requested git commit sha', () => {
+  const sha = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
+  assert.equal(readMinimumComponent(sha), readMinimumComponent())
+  assert.equal(readComponentProtocol(sha), readComponentProtocol())
+  assert.throws(() => readMinimumComponent('0'.repeat(40)))
 })

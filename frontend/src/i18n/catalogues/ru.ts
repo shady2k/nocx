@@ -2727,6 +2727,8 @@ export const ru: Readonly<Record<string, CatalogueEntry>> = {
     'Не удалось скачать компонент. Проверьте соединение и повторите.',
   'serverPanel.install.reason.refused':
     'Скачанный компонент или его сохранённая копия не прошли проверку, поэтому ничего не запущено.',
+  'serverPanel.install.reason.incompatible':
+    'Версия компонента в канале несовместима с этой версией nocx, поэтому ничего не запущено.',
   'serverPanel.install.reason.local':
     'Не удалось активировать компонент на этом компьютере. Проверьте локальную установку и повторите.',
   'serverPanel.install.reason.cacheConflict':

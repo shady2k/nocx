@@ -425,7 +425,10 @@ import "context"
 // in session.signalUndelivered (nocx-k5pc7).
 // Version 118 adds dialog.upload and its native discovery reply (nocx-ktfvc).
 // Version 119 publishes interrupt-safe zsh prompt and snapshot writes (nocx-rbuer).
-const ProtocolVersion = 121
+// 122 (nocx-7dke5, ALX-4081): serverpanel.install gained the "component
+// incompatible" reason so version/protocol mismatch is distinct from
+// signature and SHA-256 verification failures (contracts/serverpanel.install.schema.json).
+const ProtocolVersion = 122
 
 // RequestHello is the request a launcher sends to learn which daemon is
 // serving it. Naming every request rather than serving whatever arrives is

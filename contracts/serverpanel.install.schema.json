@@ -20,13 +20,14 @@
       "pattern": "^[0-9A-Za-z][0-9A-Za-z._+-]*$"
     },
     "reason": {
-      "description": "Why nothing was activated. `no delivery channel` is a build compiled without a component channel or keyring (ALX-3202): there is nowhere to download from. `install already running` is the idempotent answer to a second request while one install is in flight — wait for the first, do not start a second. `download unavailable` is a channel that could not be reached or did not serve what the manifest described. `component refused` is bytes that arrived and failed their checks (signature, compatibility or SHA-256): the answer is a fresh download, not a retry of the same bytes.",
+      "description": "Why nothing was activated. `no delivery channel` is a build compiled without a component channel or keyring (ALX-3202): there is nowhere to download from. `install already running` is the idempotent answer to a second request while one install is in flight — wait for the first, do not start a second. `download unavailable` is a channel that could not be reached or did not serve what the manifest described. `component refused` is bytes that arrived and failed their signature or SHA-256 check: the answer is a fresh download, not a retry of the same bytes. `component incompatible` is a signed component whose declared protocol or version is incompatible with this build of nocx (for example, the channel still serves an older component).",
       "type": "string",
       "enum": [
         "no delivery channel",
         "install already running",
         "download unavailable",
         "component refused",
+        "component incompatible",
         "local installation failed",
         "cached component conflict",
         "component marker write failed"

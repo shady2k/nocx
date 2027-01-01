@@ -59,6 +59,9 @@ func TestServerpanelInstall_DTOConformsToContract(t *testing.T) {
 		"the bytes arrived and were refused": {
 			Status: "refused", Reason: serverPanelInstallRefused,
 		},
+		"the component version or protocol is incompatible": {
+			Status: "refused", Reason: serverPanelInstallIncompatible,
+		},
 		"the channel could not be reached": {
 			Status: "refused", Reason: serverPanelInstallUnavailable,
 		},
@@ -107,6 +110,8 @@ func TestServerpanelInstall_RefusalsReachTheWindowAsReasons(t *testing.T) {
 		{"no channel", serverpanel.ErrNoInstaller, serverPanelInstallNoChannel},
 		{"already running", update.ErrInstallInProgress, serverPanelInstallRunning},
 		{"refused bytes", &update.ComponentError{Check: "signature", Err: errors.New("forged")}, serverPanelInstallRefused},
+		{"sha256 mismatch", &update.ComponentError{Check: "sha256", Err: errors.New("digest mismatch")}, serverPanelInstallRefused},
+		{"incompatible component", &update.ComponentError{Check: "compatibility", Err: errors.New(`the component speaks "davish-panel-v5", this build serves "davish-panel-v8"`)}, serverPanelInstallIncompatible},
 		{"network", errors.New("dial tcp: no route to host"), serverPanelInstallUnavailable},
 		{"cache conflict", fmt.Errorf("%w: %w", update.ErrLocalInstall, update.ErrCacheConflict), "cached component conflict"},
 		{"marker rename", fmt.Errorf("%w: %w", update.ErrLocalInstall, update.ErrMarkerWrite), "component marker write failed"},

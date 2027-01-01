@@ -449,6 +449,11 @@ export class ServerPanelContent extends SolidPaneContent {
               'serverPanel.install.reason.refused',
               'The downloaded component or its cached copy did not pass verification, so nothing was started.',
             )
+          case 'component incompatible':
+            return t(
+              'serverPanel.install.reason.incompatible',
+              'The component version in the channel is incompatible with this version of nocx, so nothing was started.',
+            )
           case 'cached component conflict':
             return t(
               'serverPanel.install.reason.cacheConflict',

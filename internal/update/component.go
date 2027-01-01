@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
+	"unicode"
 )
 
 // The panel's component is a separate artifact with its own signed manifest:
@@ -65,6 +67,54 @@ func (e *ComponentError) Unwrap() error { return e.Err }
 
 func componentFailure(check string, err error) error {
 	return &ComponentError{Check: check, Err: err}
+}
+
+// ComponentTooOld reports whether have is older than floor. An empty floor
+// disables the check; an empty version is treated as too old because a copy
+// that cannot name its version cannot satisfy the floor.
+func ComponentTooOld(version, floor string) bool {
+	if floor == "" {
+		return false
+	}
+	if version == "" {
+		return true
+	}
+	return !ComponentAtLeast(version, floor)
+}
+
+// ComponentAtLeast reports whether have is want or newer, comparing the version
+// spellings a component manifest may carry: runs of digits compare as numbers,
+// the rest as text, and a version that runs out first is the older one.
+func ComponentAtLeast(have, want string) bool {
+	h, w := versionSegments(have), versionSegments(want)
+	for i := 0; i < len(h) && i < len(w); i++ {
+		a, b := h[i], w[i]
+		if a == b {
+			continue
+		}
+		if an, aerr := strconv.Atoi(a); aerr == nil {
+			if bn, berr := strconv.Atoi(b); berr == nil {
+				return an > bn
+			}
+			// A number and a word at the same place: the number names a versioned
+			// part (1.16.0-panel.2), the word a pre-release label (1.16.0-rc).
+			// The number is the newer spelling.
+			return true
+		}
+		if _, berr := strconv.Atoi(b); berr == nil {
+			return false
+		}
+		return a > b
+	}
+	return len(h) >= len(w)
+}
+
+// versionSegments splits a version on anything that is not a letter or a digit:
+// `1.16.0-panel.2` is 1,16,0,panel,2 — the units a component release bumps.
+func versionSegments(v string) []string {
+	return strings.FieldsFunc(strings.TrimSpace(v), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
 }
 
 // VerifyComponent checks a component's signed manifest and the bytes on disk

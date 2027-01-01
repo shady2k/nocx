@@ -229,7 +229,9 @@ export function stageHelperStore(
   const name = marker(tag, signedInventory)
   const current = previous.markers.at(-1)
   if (current && name.slice(0, 19) <= current.slice(0, 19)) {
-    throw new Error('Darwin helper checkpoint must advance the dated Nightly')
+    throw new Error(
+      'Darwin helper checkpoint must advance the dated Nightly (wait for the next UTC minute before rebuilding)',
+    )
   }
   if (!write) return
   // Only discard checkpoints older than the authenticated current Nightly.

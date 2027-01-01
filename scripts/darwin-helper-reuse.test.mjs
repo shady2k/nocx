@@ -476,3 +476,35 @@ test('publication cannot remove an old input even if all new payloads are valid'
     /record changed or disappeared/,
   )
 })
+
+test('same-SHA rebuild advances the helper checkpoint in a later UTC minute and refuses the same minute', () => {
+  const f = releaseFixture()
+  function stage(stamp, { initial = false } = {}) {
+    const tag = 'v0.9.3-nightly.20261222' + stamp
+    const previous = f.state(initial)
+    const index = encodeIndex(previous, [record])
+    const signedInventory = Buffer.from(
+      JSON.stringify({
+        schema: 1,
+        tag,
+        sha: f.sha,
+        runId: '12',
+        runAttempt: '1',
+        artifacts: [{ name: indexFile, sha256: sha256(index), size: index.length }],
+      }),
+    )
+    stageHelperStore(f.io, previous, {
+      index,
+      signedInventory,
+      sha: f.sha,
+      tag,
+      write: true,
+      blob: () => signed,
+    })
+    f.dated(tag, index)
+  }
+  stage('0946', { initial: true })
+  assert.throws(() => stage('0946'), /must advance the dated Nightly.*next UTC minute/)
+  stage('0947')
+  assert.deepEqual(f.state().restore(record).signed, signed)
+})

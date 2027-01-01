@@ -1082,6 +1082,118 @@ test('prepare distinguishes moved, unchanged, and supporting-only commits', () =
   }
   assert.equal(prepare({ ...base, files: ['main.go'] }).moved, true)
   assert.equal(prepare({ ...base, previous: base.sha, files: [] }).moved, false)
+  const unpromotableRun = {
+    jobs: [
+      { id: 1, name: 'publish', conclusion: 'success', steps: [{}] },
+      { id: 2, name: 'prove-linux', conclusion: 'success', steps: [{}] },
+      { id: 3, name: 'prove-macos', conclusion: 'cancelled', steps: [] },
+      { id: 4, name: 'retry-runner-shortage', conclusion: 'failure', steps: [{}] },
+    ],
+    annotations: {
+      3: [
+        {
+          annotation_level: 'failure',
+          message: 'The job was not acquired by Runner of type hosted even after multiple attempts',
+        },
+      ],
+    },
+  }
+  const greenRun = {
+    jobs: [
+      { id: 1, name: 'publish', conclusion: 'success', steps: [{}] },
+      { id: 2, name: 'prove-linux', conclusion: 'success', steps: [{}] },
+      { id: 3, name: 'prove-macos', conclusion: 'success', steps: [{}] },
+    ],
+    annotations: {},
+  }
+  assert.equal(
+    prepare({
+      ...base,
+      previous: base.sha,
+      files: [],
+      rebuildSameSha: true,
+      previousRun: unpromotableRun,
+    }).moved,
+    true,
+  )
+  // Already-green/promotable nightly must be refused (ADR-q73s03vn)
+  assert.throws(
+    () =>
+      prepare({
+        ...base,
+        previous: base.sha,
+        files: [],
+        rebuildSameSha: true,
+        previousRun: greenRun,
+      }),
+    /not confirmed unpromotable/,
+  )
+  // Missing run record must fail closed
+  assert.throws(
+    () => prepare({ ...base, previous: base.sha, files: [], rebuildSameSha: true }),
+    /workflow run record is missing/,
+  )
+  // Human cancellation (no runner-shortage annotation) must be refused
+  assert.throws(
+    () =>
+      prepare({
+        ...base,
+        previous: base.sha,
+        files: [],
+        rebuildSameSha: true,
+        previousRun: { ...unpromotableRun, annotations: {} },
+      }),
+    /not confirmed unpromotable/,
+  )
+  // Real failure alongside shortage must be refused
+  assert.throws(
+    () =>
+      prepare({
+        ...base,
+        previous: base.sha,
+        files: [],
+        rebuildSameSha: true,
+        previousRun: {
+          ...unpromotableRun,
+          jobs: [
+            { id: 1, name: 'publish', conclusion: 'success', steps: [{}] },
+            { id: 2, name: 'prove-linux', conclusion: 'failure', steps: [{}] },
+            { id: 3, name: 'prove-macos', conclusion: 'cancelled', steps: [] },
+          ],
+        },
+      }),
+    /not confirmed unpromotable/,
+  )
+  // rebuild-same-sha does not override the product predicate when main moved,
+  // and fails loudly instead of exiting green as a no-op
+  assert.throws(
+    () => prepare({ ...base, files: ['docs/a.md', '.beads/issues.jsonl'], rebuildSameSha: true }),
+    /rebuild-same-sha requested, but main .* has moved past the last published nightly .* with only non-product changes/,
+  )
+  // rebuild-same-sha still enforces the backwards version floor
+  assert.throws(
+    () =>
+      prepare({
+        ...base,
+        previous: base.sha,
+        previousVersion: '9.9.9',
+        files: [],
+        rebuildSameSha: true,
+      }),
+    /cannot move the channel backwards/,
+  )
+  // rebuild-same-sha still respects NoReleaseToBuild (no open milestone) and fails loudly
+  assert.throws(
+    () =>
+      prepare({
+        ...base,
+        previous: base.sha,
+        milestone: undefined,
+        files: [],
+        rebuildSameSha: true,
+      }),
+    /rebuild-same-sha requested, but no release can be built/,
+  )
   assert.equal(prepare({ ...base, files: ['docs/a.md', '.beads/issues.jsonl'] }).moved, false)
   assert.equal(prepare({ ...base, previous: null, files: [] }).moved, true)
   assert.throws(() => prepare({ ...base, files: [] }), /empty diff/)
@@ -1570,6 +1682,51 @@ test('branch publication is refused while branch Linux dry run is allowed', () =
   assert.deepEqual(authorize({ ref: 'refs/heads/main', dryRun: false, linuxOnly: false }), {
     publish: true,
   })
+  assert.deepEqual(
+    authorize({ ref: 'refs/heads/main', dryRun: false, linuxOnly: false, rebuildSameSha: true }),
+    { publish: true },
+  )
+  assert.throws(
+    () =>
+      authorize({
+        ref: 'refs/heads/feature',
+        dryRun: false,
+        linuxOnly: false,
+        rebuildSameSha: true,
+      }),
+    /rebuild-same-sha requires main/,
+  )
+  assert.throws(
+    () =>
+      authorize({
+        ref: 'refs/heads/main',
+        dryRun: true,
+        linuxOnly: false,
+        rebuildSameSha: true,
+      }),
+    /rebuild-same-sha cannot be combined with dry-run/,
+  )
+  assert.throws(
+    () =>
+      authorize({
+        ref: 'refs/heads/main',
+        dryRun: false,
+        linuxOnly: true,
+        rebuildSameSha: true,
+      }),
+    /rebuild-same-sha requires both platforms/,
+  )
+  assert.throws(
+    () =>
+      authorize({
+        ref: 'refs/heads/main',
+        dryRun: false,
+        linuxOnly: false,
+        proofOnly: true,
+        rebuildSameSha: true,
+      }),
+    /rebuild-same-sha cannot be combined with proof-only/,
+  )
 })
 
 for (const location of ['runner temp', 'sibling temp', 'caller override']) {

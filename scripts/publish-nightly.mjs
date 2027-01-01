@@ -8,6 +8,7 @@ import { createHash, createPublicKey, verify } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 import { touchesProduct } from './product-change.mjs'
+import { retryPlan } from './nightly-runner-retry.mjs'
 
 const fail = (message) => {
   throw new Error(message)
@@ -95,7 +96,11 @@ export function verifyFile(dir, name, keys) {
   if (!valid) fail(`${name} signature does not verify against the declared keyring`)
   return JSON.parse(body)
 }
-export function authorize({ ref, dryRun, linuxOnly }) {
+export function authorize({ ref, dryRun, linuxOnly, rebuildSameSha = false, proofOnly = false }) {
+  if (rebuildSameSha && proofOnly) fail('rebuild-same-sha cannot be combined with proof-only')
+  if (rebuildSameSha && ref !== 'refs/heads/main') fail('rebuild-same-sha requires main')
+  if (rebuildSameSha && dryRun) fail('rebuild-same-sha cannot be combined with dry-run')
+  if (rebuildSameSha && linuxOnly) fail('rebuild-same-sha requires both platforms')
   if (!dryRun && ref !== 'refs/heads/main') fail('publication requires main')
   if (!dryRun && linuxOnly) fail('publication requires both platforms')
   return { publish: !dryRun }
@@ -459,6 +464,8 @@ export function prepare({
   tags,
   milestone,
   milestoneLabels,
+  rebuildSameSha = false,
+  previousRun = null,
 }) {
   if (!/^[a-f0-9]{40}$/.test(sha)) fail('sha must be a full main revision')
   let version
@@ -485,6 +492,8 @@ export function prepare({
           `nightly version ${error.version} is lower than the last published nightly ${previousVersion}: a nightly cannot move the channel backwards`,
         )
     }
+    if (rebuildSameSha)
+      fail(`rebuild-same-sha requested, but no release can be built: ${error.message}`)
     return {
       moved: false,
       sha,
@@ -524,13 +533,40 @@ export function prepare({
   // No tag here: the tag numbers the build's own signed instant
   // (buildNumberOf), and that instant is chosen by the build job, so naming it
   // before the build would be a second, guessed answer to the same question.
-  return {
-    moved:
-      previous !== sha &&
+  if (previous === sha && rebuildSameSha) {
+    if (!previousRun) {
+      fail(
+        `rebuild-same-sha requested for ${sha.slice(0, 7)}, but the previous nightly's workflow run record is missing; refusing to rebuild without confirming a cancelled proof`,
+      )
+    }
+    const proofCheck = retryPlan({
+      jobs: previousRun.jobs,
+      annotations: previousRun.annotations,
+      event: 'workflow_dispatch',
+      dryRun: 'false',
+      linuxOnly: 'false',
+      proofOnly: 'false',
+      depth: 0,
+    })
+    if (proofCheck.action !== 'unpromotable') {
+      fail(
+        `rebuild-same-sha refused for ${sha.slice(0, 7)}: the previous published nightly is not confirmed unpromotable (${proofCheck.action}: ${proofCheck.reason})`,
+      )
+    }
+  }
+  const moved =
+    (previous === sha && rebuildSameSha) ||
+    (previous !== sha &&
       (!previous ||
         touchesProduct(files) ||
         (previousVersion !== null && compareVersions(version, previousVersion) > 0) ||
-        files.includes(notes)),
+        files.includes(notes)))
+  if (rebuildSameSha && !moved)
+    fail(
+      `rebuild-same-sha requested, but main (${sha.slice(0, 7)}) has moved past the last published nightly (${previous.slice(0, 7)}) with only non-product changes; nothing was rebuilt — wait for a product change or version release notes on main`,
+    )
+  return {
+    moved,
     sha,
     version,
     previous: previous ?? null,

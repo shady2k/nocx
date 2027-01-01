@@ -541,12 +541,42 @@ test('a Nightly lost to a missing hosted runner re-dispatches instead of publish
   assert.match(retry, /gh workflow run nightly\.yml --repo "\$GH_REPO" --ref main/)
   assert.match(retry, /-f dry-run=false -f linux-only=false -f retry-depth="\$NEXT_DEPTH"/)
   assert.match(retry, /if: steps\.plan\.outputs\.exhausted == 'true'[\s\S]*?exit 1/)
+  assert.match(
+    retry,
+    /if: steps\.plan\.outputs\.unpromotable == 'true'[\s\S]*?rebuild-same-sha=true[\s\S]*?exit 1/,
+  )
   // A rerun of this run's cancelled jobs would publish bytes under the build
   // instant `validate` already stamped, which is the reason nightly.md records
   // for recovering publication by a fresh dispatch instead.
   assert.doesNotMatch(retry, /rerun/)
   // The bound is data, not a comment: the dispatch carries its own depth.
   assert.match(text, /retry-depth:\n {8}description:.*\n {8}type: string\n {8}default: '0'/)
+  assert.match(text, /rebuild-same-sha:\n {8}description:.*\n {8}type: boolean\n {8}default: false/)
+  assert.match(
+    nightly.prepare,
+    /if: \$\{\{ !\(github\.event_name == 'workflow_dispatch' && inputs\.proof-only && !inputs\['rebuild-same-sha'\]\) \}\}/,
+  )
+  assert.match(
+    nightly.prepare,
+    /PROOF_ONLY: \$\{\{ github\.event_name == 'workflow_dispatch' && inputs\.proof-only \}\}/,
+  )
+  assert.match(
+    nightly.prepare,
+    /REBUILD_SAME_SHA: \$\{\{ github\.event_name == 'workflow_dispatch' && inputs\['rebuild-same-sha'\] \}\}/,
+  )
+  assert.match(nightly.prepare, /proofOnly: process\.env\.PROOF_ONLY === 'true'/)
+  assert.match(nightly.prepare, /actions: read/)
+  assert.match(nightly.prepare, /checks: read/)
+  assert.match(nightly.prepare, /readRunRecord\(\{/)
+  assert.match(nightly.prepare, /previousRun,/)
+  assert.match(nightly.prepare, /rebuildSameSha/)
+  for (const leg of ['prove-linux', 'prove-macos']) {
+    assert.match(
+      nightly[leg],
+      /github\.event_name == 'workflow_dispatch' && inputs\.proof-only && !inputs\['rebuild-same-sha'\]/,
+      `${leg} must not run on proof-only when rebuild-same-sha is also set`,
+    )
+  }
   assert.match(retry, /RETRY_DEPTH: \$\{\{ inputs\['retry-depth'\] \}\}/)
 })
 

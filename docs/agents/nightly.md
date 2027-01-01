@@ -66,7 +66,32 @@ jobs; a job that ran and failed, a run a person cancelled, and a rehearsal, a
 Linux-only iteration or `proof-only` are all left alone; so is a run in which any
 cancellation names no missing runner (a person can stop one independent leg while GitHub
 drops another), and a run whose `publish` job already succeeded — the lost leg there is a
-proof, not a publication. The re-dispatch carries
+proof, not a publication, so it is not re-dispatched automatically; instead,
+`retry-runner-shortage` fails loudly (`unpromotable=true`) because
+`scripts/release/promotion.mjs` strictly requires the original run id, run
+attempt and `conclusion: success`. To recover an unpromotable tag on the same
+`main` commit (in a later UTC minute so the Darwin helper store checkpoint
+advances), run a fresh full build with `rebuild-same-sha=true`:
+
+```bash
+gh workflow run nightly.yml --ref main -f dry-run=false -f linux-only=false -f rebuild-same-sha=true
+```
+
+`rebuild-same-sha` is refused off `main`, with `dry-run=true`, with
+`linux-only=true`, or with `proof-only=true` (that combination still enters
+`prepare` so `authorize()` rejects it before either proof job runs), and still
+enforces the milestone and channel-version floor. Under
+[ADR-q73s03vn](../decisions/q73s03vn-same-sha-nightly-rebuild-requires-a-confirmed-cancelled-proof.md),
+when `main` is still at the exact published SHA, `prepare` reads the previous
+nightly's workflow run record (`runId` / `runAttempt`) and allows the rebuild
+only when `retryPlan()` classifies it as `unpromotable` (a confirmed
+runner-shortage cancellation after `publish: success`, with no real failure or
+unexplained cancellation); an already-green release is refused loudly. If
+`main` has already moved past the published SHA with only non-product changes
+(or no release can be built), `prepare` fails loudly instead of exiting green
+as a no-op; wait for a product change or the version's release notes on `main`
+to trigger a normal nightly.
+The re-dispatch carries
 `retry-depth` (three retries at most) and a dispatched Nightly without a positive
 depth never re-dispatches itself, which is what bounds the chain. It is a fresh
 dispatch rather than a rerun for the reason above: `validate` already stamped a

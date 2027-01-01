@@ -75,6 +75,10 @@ export const isRunnerShortage = (job, annotations) =>
 // purpose: the first is the case being decided, the second is what a real
 // failure leaves behind.
 const REAL_FAILURES = new Set(['failure', 'timed_out', 'startup_failure'])
+// `retry-runner-shortage` reports `unpromotable` and `exhausted` by exiting 1.
+// Reading a completed attempt back during `rebuild-same-sha` must not mistake
+// that diagnostic verdict for a real build or proof failure.
+const RETRY_JOB_NAME = 'retry-runner-shortage'
 
 export function retryPlan({
   jobs = [],
@@ -93,7 +97,9 @@ export function retryPlan({
       reason: 'this run publishes nothing, so a missing runner costs no publication',
     }
 
-  const failed = jobs.filter((job) => REAL_FAILURES.has(job.conclusion))
+  const failed = jobs.filter(
+    (job) => job.name !== RETRY_JOB_NAME && REAL_FAILURES.has(job.conclusion),
+  )
   if (failed.length > 0)
     return {
       action: 'none',
@@ -121,16 +127,20 @@ export function retryPlan({
       jobs: names(shortages),
     }
 
-  // A run that published has nothing for a re-dispatch to publish: `prepare`
-  // would find `main` unmoved since the release it just made, answer `moved:
-  // false`, and prove nothing either. The lost leg is a proof, and a proof is
-  // recovered by `proof-only` in the morning, not by publishing a second build
-  // of the same night.
+  // A run that published has nothing for a re-dispatch to publish automatically:
+  // `prepare` would find `main` unmoved since the release it just made, and
+  // auto-publishing a second dated build of the same SHA would prune older
+  // nightlies without operator approval (ADR-cj0nt45h). Yet exiting quietly
+  // with `action: 'none'` leaves a tag that `release.yml` refuses to promote
+  // (promotion requires the original run id, run attempt and conclusion
+  // `success`). Signal `unpromotable` so the retry job fails loudly and names
+  // the explicit `rebuild-same-sha=true` recovery command.
   if (jobs.some((job) => job.name === 'publish' && job.conclusion === 'success'))
     return {
-      action: 'none',
+      action: 'unpromotable',
       reason:
-        'this run already published; a leg lost after `publish` costs the proof, not the release',
+        `this run already published, but ${names(shortages).join(', ')} was cancelled without a hosted runner; ` +
+        'release.yml refuses to promote it — recover with a fresh full build on the same SHA using rebuild-same-sha=true',
       jobs: names(shortages),
     }
 
@@ -161,8 +171,11 @@ export function retryPlan({
 // sentence is what separates GitHub's queue from a person's Cancel. Both are
 // read here, through an injected `api` so the decision above is testable
 // without a token.
-export function readRunRecord({ runId, repo, api }) {
-  const jobs = pageJobs(api(`repos/${repo}/actions/runs/${runId}/jobs?per_page=100`))
+export function readRunRecord({ runId, runAttempt, repo, api = defaultApi }) {
+  const jobsPath = runAttempt
+    ? `repos/${repo}/actions/runs/${runId}/attempts/${runAttempt}/jobs?per_page=100`
+    : `repos/${repo}/actions/runs/${runId}/jobs?per_page=100`
+  const jobs = pageJobs(api(jobsPath))
   const annotations = {}
   for (const job of jobs.filter((candidate) => candidate.conclusion === 'cancelled')) {
     try {
@@ -220,6 +233,7 @@ export function plan({ env = process.env, api = defaultApi }) {
 export const fields = (result) => [
   `retry=${result.action === 'retry'}`,
   `exhausted=${result.action === 'exhausted'}`,
+  `unpromotable=${result.action === 'unpromotable'}`,
   `next_depth=${result.nextDepth ?? ''}`,
 ]
 

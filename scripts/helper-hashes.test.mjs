@@ -157,6 +157,7 @@ test('the signing step uses both writer keys and packages the signed bytes', (t)
     'darwin-helper-store.mjs',
     'publish-nightly.mjs',
     'product-change.mjs',
+    'nightly-runner-retry.mjs',
   ]) {
     copyFileSync(new URL('./' + name, import.meta.url), join(dir, 'scripts', name))
   }
